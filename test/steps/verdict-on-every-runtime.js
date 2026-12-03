@@ -1,0 +1,89 @@
+// @ts-check
+'use strict';
+// The steps of the scenario "Steps that return or await all their work get one
+// verdict on every runtime" (D43), shared by the two feature files that hold it:
+// features/honest-run.feature (sanctioned change 1) and the staged copy in
+// scope/0.13/features/failures-outside-a-step.feature. Each runtime is a real
+// subprocess over fixtures/verdict/ (D153).
+//
+// The last line reads README.md: the section "What still differs between
+// runtimes" must name every known difference by its short name (D43, D66).
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const { run, SCENARIOS } = require('../../fixtures/verdict/spawn');
+
+/** The verdict the suite of fixtures/verdict must give for each scenario, by the steps' own meaning. */
+const EXPECTED = {
+  'plain pass': 'pass',
+  'pass after awaiting a timer': 'pass',
+  'fails at its step': 'fail',
+  'fails by a returned rejection': 'fail',
+};
+
+/**
+ * The short name of each known difference between runtimes: the gap table of
+ * unit 15 (scope/0.13/handover/unit-15.md, column "README line (id)"; its first
+ * row's id is a phrase, named `reporter-output` here). Each is pinned by a test
+ * named in the header of test/gaps-<runtime>.test.js. A gap closed by a runtime
+ * leaves this list together with its README line.
+ */
+const DIFFERENCES = [
+  'reporter-output', 'esm-timers', 'isolation-none-path', 'vitest-needs-reporter', 'late-ctx-skip',
+  'one-file-by-path', 'node-shard', 'run-isolation-none', 'deno-filter', 'filter-unreadable',
+  'bun-no-check-skip', 'no-manifest-no-judgement', 'describe-skip', 'user-exit', 'lower-level-entry',
+  'late-listener', 'deno-in-flight', 'deno-node-worker', 'deno-browser-worker', 'bun-own-red',
+  'unreported-worker', 'end-hook-order', 'timer-copy', 'timer-in-timer', 'fetch-timer', 'describe-judged',
+  'check-sigkill', 'bun-between-tests', 'bun-message', 'bound-runner-skip', 'bun-filter-unmet', 'vitest-late-failure',
+  'vitest-sharding', 'vitest-all-unmet', 'bun-foreign-run', 'deno-fail-fast', 'vitest-retry-skip',
+  'vitest-two-calls', 'vitest-only', 'vitest-no-manifest-skip', 'vitest-per-project', 'bun-browser-worker',
+  'bun-exit-hides-skip', 'deno-no-manifest-skip', 'time-limits-kept', 'vitest-no-reporter-end',
+  'vitest-worker-gone', 'vitest-exitcode-latch', 'vitest-two-runs', 'bun-plain-program',
+];
+
+/** The README's section of differences, from its heading to the next heading. */
+function differencesSection() {
+  const text = fs.readFileSync(path.join(__dirname, '..', '..', 'README.md'), 'utf8');
+  const start = text.indexOf('\n### What still differs between runtimes\n');
+  assert.ok(start >= 0, 'README.md has the section "What still differs between runtimes"');
+  const rest = text.slice(start + 1);
+  const next = rest.slice(4).search(/\n#{1,3} /);
+  return next < 0 ? rest : rest.slice(0, next + 4);
+}
+
+/** @param {import('../../index.js').StepRegistry} reg */
+module.exports = (reg) => {
+  reg.define(/^one suite of feature files and step code whose steps return or await everything they start$/, (w) => {
+    w.verdictSuite = SCENARIOS;
+  });
+
+  reg.define(/^the suite runs under Node, Bun, Deno and vitest$/, (w) => {
+    assert.ok(w.verdictSuite, 'the Given named the suite');
+    w.byRuntime = {};
+    for (const rt of /** @type {const} */ (['Node', 'Bun', 'Deno', 'vitest'])) w.byRuntime[rt] = run(rt);
+  });
+
+  reg.define(/^every runtime reports the same verdict for every scenario$/, (w) => {
+    const names = Object.keys(w.byRuntime);
+    assert.deepStrictEqual(names, ['Node', 'Bun', 'Deno', 'vitest'], 'all four runtimes ran');
+    for (const rt of names) {
+      const r = w.byRuntime[rt];
+      // The expectation is fixed by the steps, so a runtime that reports a
+      // scenario "unseen" or differently fails here with the whole output.
+      assert.deepStrictEqual(r.verdicts, EXPECTED, `${rt} reported other verdicts (exit ${r.status}):\n${r.out}`);
+      assert.notStrictEqual(r.status, 0, `${rt}: two scenarios fail, so the run is red`);
+    }
+  });
+
+  reg.define(/^a reader of the JavaScript runner's README finds each known difference between runtimes listed by name$/, () => {
+    // Lines are joined: the README wraps its sentences.
+    const section = differencesSection().replace(/\s+/g, ' ');
+    assert.ok(section.includes('the verdict covers what a step returned or awaited, and the process\'s exit; it does not cover work the step detached'),
+      'the section carries the shared sentence on the edge of the verdict (D24)');
+    const missing = DIFFERENCES.filter((name) => !section.includes(`\`${name}\``));
+    assert.deepStrictEqual(missing, [], `README.md, "What still differs between runtimes", names no line for: ${missing.join(', ')}`);
+  });
+};
+
+module.exports.EXPECTED = EXPECTED;
+module.exports.DIFFERENCES = DIFFERENCES;

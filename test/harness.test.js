@@ -409,7 +409,7 @@ test('runFeature: ambiguity outranks @todo — a binding defect is never worn as
   // as a plain failing body instead.
   const { bindRunner, runFeature, parseFeature, StepRegistry } = require('../index');
   const parsed = parseFeature('Feature: F\n@todo\nScenario: s\n  Given doubled\n', 'f.feature');
-  const reg = new StepRegistry().define(/^doubled$/, () => {}).define(/doub/, () => {});
+  const reg = new StepRegistry().define(/^doubled$/, () => {}).define(/^doub.*$/, () => {});
   /** @type {{ title: string, fn: () => any }[]} */
   const bodies = [];
   runFeature(parsed, reg, /** @type {any} */ ((title, opts, fn) => bodies.push({ title, fn })));

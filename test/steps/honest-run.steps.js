@@ -23,6 +23,7 @@ const counterDefs = (/** @type {import('../../index.js').StepRegistry} */ reg) =
 
 /** @param {import('../../index.js').StepRegistry} reg */
 module.exports = (reg) => {
+  require('./verdict-on-every-runtime')(reg);
   // --- Givens: sub-run setups -------------------------------------------
 
   reg.define(/^a feature file with 3 scenarios$/, (w) => {

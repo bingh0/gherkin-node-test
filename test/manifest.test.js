@@ -9,12 +9,17 @@
 // AND propagated, write-only-on-complete, and loud shape errors at load.
 // Output goes to fixtures/.manifest-out (gitignored) — the same directory the
 // Deno CI lane grants --allow-write on.
+// Unit 9b (D151): on Node and Deno a manifest is placed when the process ends,
+// so every test that reads a manifest, or that proves none is written, runs
+// its stub run in a process of its own (ChildRun of test/steps/world.js, the
+// definers of fixtures/subrun/definers.js) and looks after that process ended.
 
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
 const fs = require('node:fs');
 const { bindRunner, runFeatures } = require('../index');
+const { ChildRun } = require('./steps/world');
 
 const OUT_DIR = path.join(__dirname, '..', 'fixtures', '.manifest-out');
 fs.mkdirSync(OUT_DIR, { recursive: true });
@@ -61,21 +66,16 @@ const row = (/** @type {string} */ dir, /** @type {string} */ feature) => {
     JSON.stringify({ file, title, status });
 };
 
-test('manifest: a full run writes sorted rows, fixed key order, trailing newline', async () => {
+test('manifest: a full run writes sorted rows, fixed key order, trailing newline', () => {
   const outFile = path.join(OUT_DIR, 'inproc-full.ndjson');
   fs.rmSync(outFile, { force: true });
-  const { t, bodies } = stubTest();
-  bindRunner(t).runFeatures(path.join(__dirname, '..', 'features', 'manifest'), {
-    'mixed': (reg) => reg.define('a bound step', () => {})
-    .define('a bound step that still fails', () => { throw new Error('still fails, as declared'); }),
-  }, {
-    wip: [{ feature: 'mixed', scenarios: ['pending thing'] }],
-    manifest: outFile,
-  });
+  const opts = { wip: [{ feature: 'mixed', scenarios: ['pending thing'] }], manifest: outFile };
+  // Registration alone: the child registers and runs nothing.
+  new ChildRun().registerDir('manifest', 'mixed', opts).run([]);
   assert.strictEqual(fs.existsSync(outFile), false,
     'nothing may be written at registration time — outcomes have not run yet');
-  const failures = await execute(bodies);
-  assert.deepStrictEqual(failures, [], 'guards and scenarios all pass');
+  const res = new ChildRun().registerDir('manifest', 'mixed', opts).run();
+  assert.deepStrictEqual(res.failures, [], 'guards and scenarios all pass');
   const r = row('manifest', 'mixed.feature');
   assert.strictEqual(fs.readFileSync(outFile, 'utf8'), [
     '{"run-manifest":1}',
@@ -88,19 +88,12 @@ test('manifest: a full run writes sorted rows, fixed key order, trailing newline
   ].join('\n') + '\n');
 });
 
-test('manifest: a failing scenario is recorded as failed AND still propagates', async () => {
+test('manifest: a failing scenario is recorded as failed AND still propagates', () => {
   const outFile = path.join(OUT_DIR, 'inproc-fail.ndjson');
   fs.rmSync(outFile, { force: true });
-  const { t, bodies } = stubTest();
-  bindRunner(t).runFeatures(path.join(__dirname, '..', 'features', 'manifestfail'), {
-    'red': (reg) => {
-      reg.define('a failing step', () => { throw new Error('red'); });
-      reg.define('a passing step', () => {});
-    },
-  }, { manifest: outFile });
-  const failures = await execute(bodies);
-  assert.strictEqual(failures.length, 1, 'recording must never swallow the failure');
-  assert.match(String(/** @type {Error} */ (failures[0].error).message), /red/);
+  const res = new ChildRun().registerDir('manifestfail', 'red', { manifest: outFile }).run();
+  assert.strictEqual(res.failures.length, 1, 'recording must never swallow the failure');
+  assert.match(res.failures[0].error.message, /red/);
   const r = row('manifestfail', 'red.feature');
   assert.strictEqual(fs.readFileSync(outFile, 'utf8'), [
     '{"run-manifest":1}',
@@ -109,19 +102,24 @@ test('manifest: a failing scenario is recorded as failed AND still propagates', 
   ].join('\n') + '\n');
 });
 
-test('manifest: an incomplete run never writes', async () => {
+test('manifest: an incomplete run never writes', () => {
   const outFile = path.join(OUT_DIR, 'inproc-partial.ndjson');
   fs.rmSync(outFile, { force: true });
-  const { t, bodies } = stubTest();
-  bindRunner(t).runFeatures(path.join(__dirname, '..', 'features', 'manifest'), {
-    'mixed': (reg) => reg.define('a bound step', () => {})
-    .define('a bound step that still fails', () => { throw new Error('still fails, as declared'); }),
-  }, {
+  // A filtered run seen from inside: the usual name filter leaves the call's check titles out too, so the child skips
+  // them and one scenario, and (unit 13b, D161) on Node it also carries the filter flag, which the runner reads: with
+  // the flag the run is not a full run and is not judged. Bun and Deno children read no filter, and with the checks
+  // unrun the run is not judged there either (a declared limit). Without the flag the same skips are a test file's
+  // own and the run is red under untagged-skip (test/file-skips-full-run.test.js).
+  const res = new ChildRun().registerDir('manifest', 'mixed', {
     wip: [{ feature: 'mixed', scenarios: ['pending thing'] }],
     manifest: outFile,
-  });
-  // Leave one scenario unexecuted — a filtered/bailed run seen from inside.
-  await execute(bodies.filter((b) => b.title !== 'Mixed :: passes'));
+  }).run([{ skip: [
+    'Mixed :: passes',
+    'step definers and wip entries map only to existing feature files',
+    'mixed :: step definitions are complete outside wip and unambiguous',
+  ] }], { nodeFlags: ['--test-name-pattern=zzz-no-such-title'] });
+  // The child ended cleanly: a placing at its end that threw would show here, not as a file (second read, 8B).
+  assert.strictEqual(res.status, 0, res.out);
   assert.strictEqual(fs.existsSync(outFile), false,
     'a partial account must not be written, let alone overwrite a full one');
 });
@@ -131,29 +129,27 @@ test('manifest: an incomplete run never writes', async () => {
 // retry, fails under repeats), indistinguishable from inside the body. The
 // recorder refuses the combination loudly (the @only doctrine): the second
 // invocation throws a named error and poisons every future write.
-test('manifest: a re-invoked scenario body is refused loudly and the manifest is never written', async () => {
+test('manifest: a re-invoked scenario body is refused loudly and the manifest is never written', () => {
   const outFile = path.join(OUT_DIR, 'inproc-reinvoke.ndjson');
   fs.rmSync(outFile, { force: true });
-  const { t, bodies } = stubTest();
-  bindRunner(t).runFeatures(path.join(__dirname, '..', 'features', 'manifestfail'), {
-    'red': (reg) => {
-      reg.define('a failing step', () => { throw new Error('red'); });
-      reg.define('a passing step', () => {});
-    },
-  }, { manifest: outFile });
-  const fails = bodies.find((b) => b.title === 'Red :: fails');
-  const passes = bodies.find((b) => b.title === 'Red :: passes');
-  await assert.rejects(async () => fails?.fn(), /red/, 'first invocation fails normally');
-  await assert.rejects(async () => fails?.fn(), /invoked again after its outcome was recorded/,
+  const fails = { only: ['Red :: fails'] };
+  const res = new ChildRun().registerDir('manifestfail', 'red', { manifest: outFile })
+    // The last action runs every other body, the call's checks included, so
+    // that every outcome is observed and only the poison withholds (unit 9b:
+    // with "passes" alone the checks never ran and the run was not full,
+    // which withheld it as well, so the test could not fail).
+    .run([fails, fails, fails, { skip: ['Red :: fails'] }]);
+  const [first, second, third, passes] = res.actions.map((a) => a.failures.map((f) => f.message));
+  assert.match(first[0] ?? '', /red/, 'first invocation fails normally');
+  assert.match(second[0] ?? '', /invoked again after its outcome was recorded/,
     'the retry-shaped second invocation is refused by name');
-  await assert.rejects(async () => fails?.fn(), /run manifest/,
-    'every further invocation stays loud');
-  await passes?.fn();
+  assert.match(third[0] ?? '', /run manifest/, 'every further invocation stays loud');
+  assert.deepStrictEqual(passes, []);
   assert.strictEqual(fs.existsSync(outFile), false,
     'all outcomes were observed, but the poisoned account must never be written');
 });
 
-test('manifest: an empty feature directory is refused before any account is claimed', async () => {
+test('manifest: an empty feature directory is refused before any account is claimed', () => {
   // 0.9.0: a directory with nothing to enforce is a registered refusal, not a
   // zero-byte account — the empty-account rationale ("visibly empty is an
   // account") lost to the honest-run contract's refusal ("nothing was
@@ -163,79 +159,63 @@ test('manifest: an empty feature directory is refused before any account is clai
   fs.mkdirSync(emptyDir, { recursive: true });
   const outFile = path.join(OUT_DIR, 'inproc-empty.ndjson');
   fs.rmSync(outFile, { force: true });
-  const { t, bodies } = stubTest();
-  bindRunner(t).runFeatures(emptyDir, {}, { manifest: outFile });
-  const failures = await execute(bodies);
-  assert.strictEqual(failures.length, 1, 'the refusal is the one registered test');
-  assert.match(String(/** @type {any} */ (failures[0].error)?.message), /no \.feature files were found/);
+  const res = new ChildRun().registerDir(emptyDir, 'none', { manifest: outFile }).run();
+  assert.strictEqual(res.failures.length, 1, 'the refusal is the one registered test');
+  assert.match(res.failures[0].error.message, /no \.feature files were found/);
   assert.strictEqual(fs.existsSync(outFile), false, 'a refused run writes no account');
 });
 
 // The write happens in the last scenario's finally — the same precedence
 // executeSteps gives cleanup errors applies: the scenario's own failure
 // outranks a write failure, and a green last scenario surfaces it loudly.
-test('manifest: a scenario failure outranks the write failure it triggers', async () => {
-  const definers = {
-    'red': (/** @type {any} */ reg) => {
-      reg.define('a failing step', () => { throw new Error('red'); });
-      reg.define('a passing step', () => {});
-    },
-  };
-  const dir = path.join(__dirname, '..', 'features', 'manifestfail');
+test('manifest: a scenario failure outranks the write failure it triggers', () => {
+  // D164 (unit 18): each case runs in a process of its own (ChildRun): on Bun a call with a manifest in the test process
+  // of a checked run would claim a manifest there, and the check would judge a stub's scenarios, which Bun's report does
+  // not list. The assertions are the ones this test always made, on each action's failures.
   const badPath = (/** @type {string} */ name) =>
     path.join(OUT_DIR, 'no-such-dir', name); // parent never exists → write throws
+  // The call's own checks run first, as in a real run: a run places only once
+  // every check and every scenario has run (D134, unit 7).
+  const checks = { notMatch: '^Red :: ' };
+  const messages = (/** @type {{ failures: { message: string }[] }} */ action) => action.failures.map((f) => f.message).join('\n');
 
   // Failing body resolves LAST: its own assertion must surface, not ENOENT.
-  const a = stubTest();
-  bindRunner(a.t).runFeatures(dir, definers, { manifest: badPath('precedence-a.ndjson') });
-  await a.bodies.find((b) => b.title === 'Red :: passes')?.fn();
-  await assert.rejects(async () => a.bodies.find((b) => b.title === 'Red :: fails')?.fn(),
-    /red/, "the scenario reports ITS failure; the write failure defers to it");
+  const a = new ChildRun().registerDir('manifestfail', 'red', { manifest: badPath('precedence-a.ndjson') })
+    .run([checks, { match: '^Red :: passes$' }, { match: '^Red :: fails$' }]);
+  assert.strictEqual(a.actions[1].failures.length, 0, 'the green scenario, resolving first, fails nothing');
+  assert.match(messages(a.actions[2]), /red/, "the scenario reports ITS failure; the write failure defers to it");
+  assert.doesNotMatch(messages(a.actions[2]), /ENOENT|no such file/i);
 
   // Green body resolves last: nothing outranks the write failure — loud.
-  const b = stubTest();
-  bindRunner(b.t).runFeatures(dir, definers, { manifest: badPath('precedence-b.ndjson') });
-  await assert.rejects(async () => b.bodies.find((x) => x.title === 'Red :: fails')?.fn(), /red/);
-  await assert.rejects(async () => b.bodies.find((x) => x.title === 'Red :: passes')?.fn(),
-    /ENOENT|no such file/i, 'a green last scenario surfaces the write failure');
+  const b = new ChildRun().registerDir('manifestfail', 'red', { manifest: badPath('precedence-b.ndjson') })
+    .run([checks, { match: '^Red :: fails$' }, { match: '^Red :: passes$' }]);
+  assert.match(messages(b.actions[1]), /red/);
+  assert.match(messages(b.actions[2]), /ENOENT|no such file/i, 'a green last scenario surfaces the write failure');
 });
 
 // One live claim per manifest path per process: a second call pointing a
 // DIFFERENT feature dir at the same path is refused as a registered failing
 // test (additive — its scenarios still run; only its manifest is withheld),
 // while re-execution of the SAME call (vitest watch) re-claims freely.
-test('manifest: a second call claiming the same path is refused; the first account is untouched', async () => {
+test('manifest: a second call claiming the same path is refused; the first account is untouched', () => {
   const outFile = path.join(OUT_DIR, 'inproc-clobber.ndjson');
   fs.rmSync(outFile, { force: true });
   const REFUSAL = 'run manifest: one path per runFeatures call';
-  const mixedDefiners = { 'mixed': (/** @type {any} */ reg) => reg.define('a bound step', () => {})
-    .define('a bound step that still fails', () => { throw new Error('still fails, as declared'); }) };
   const mixedOpts = { wip: [{ feature: 'mixed', scenarios: ['pending thing'] }], manifest: outFile };
-  const mixedDir = path.join(__dirname, '..', 'features', 'manifest');
 
-  const a = stubTest();
-  bindRunner(a.t).runFeatures(mixedDir, mixedDefiners, mixedOpts);
-  const b = stubTest();
-  bindRunner(b.t).runFeatures(path.join(__dirname, '..', 'features', 'manifestfail'), {
-    'red': (reg) => {
-      reg.define('a failing step', () => { throw new Error('red'); });
-      reg.define('a passing step', () => {});
-    },
-  }, { manifest: outFile });
-  const refusal = b.bodies.find((x) => x.title === REFUSAL);
-  assert.ok(refusal, 'the conflicting call registers the refusal test');
-  await assert.rejects(async () => refusal?.fn(), /already the manifest of the runFeatures call/);
-
-  // Same dir, same path, same call site — the watch-mode shape: no refusal.
-  const c = stubTest();
-  bindRunner(c.t).runFeatures(mixedDir, mixedDefiners, mixedOpts);
-  assert.strictEqual(c.bodies.find((x) => x.title === REFUSAL), undefined,
+  // Call 0 claims the path; call 1 points another dir at it; call 2 is the
+  // same dir, path and call site again: the watch-mode shape.
+  const res = new ChildRun()
+    .registerDir('manifest', 'mixed', mixedOpts)
+    .registerDir('manifestfail', 'red', { manifest: outFile })
+    .registerDir('manifest', 'mixed', mixedOpts)
+    // Run the FIRST call to completion, the refusal, and b's scenarios
+    // (refusal is additive, they still execute); only a's account may land.
+    .run([{ call: 0 }, { call: 1, only: [REFUSAL] }, { call: 1, skip: [REFUSAL] }]);
+  assert.ok(res.calls[1].titles.includes(REFUSAL), 'the conflicting call registers the refusal test');
+  assert.match(res.actions[1].failures[0]?.message ?? '', /already the manifest of the runFeatures call/);
+  assert.strictEqual(res.calls[2].titles.includes(REFUSAL), false,
     're-execution of the same call re-claims its own path freely');
-
-  // Run the FIRST call to completion (and b's scenarios — refusal is
-  // additive, they still execute); only a's account may land in the file.
-  await execute(a.bodies);
-  await execute(b.bodies.filter((x) => x !== refusal));
   const r = row('manifest', 'mixed.feature');
   assert.strictEqual(fs.readFileSync(outFile, 'utf8'), [
     '{"run-manifest":1}',
@@ -252,7 +232,7 @@ test('manifest: a second call claiming the same path is refused; the first accou
 // comparison: U+FF3A (Ｚ) < U+1F600 (😀) by code point, but the emoji's lead
 // surrogate D83D < FF3A by code unit — a naive `<` would flip these rows.
 // Rust's str ordering is code-point order, so this is the parity contract.
-test('manifest: rows sort by code point, not UTF-16 code unit', async () => {
+test('manifest: rows sort by code point, not UTF-16 code unit', () => {
   const dir = path.join(OUT_DIR, 'features-astral');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'astral.feature'),
@@ -261,12 +241,8 @@ test('manifest: rows sort by code point, not UTF-16 code unit', async () => {
     + '  Scenario: Ｚ fullwidth title\n    Given ok\n');
   const outFile = path.join(OUT_DIR, 'inproc-astral.ndjson');
   fs.rmSync(outFile, { force: true });
-  const { t, bodies } = stubTest();
-  bindRunner(t).runFeatures(dir, {
-    'astral': (/** @type {any} */ reg) => reg.define('ok', () => {}),
-  }, { manifest: outFile });
-  const failures = await execute(bodies);
-  assert.deepStrictEqual(failures, []);
+  const res = new ChildRun().registerDir(dir, 'astral', { manifest: outFile }).run();
+  assert.deepStrictEqual(res.failures, []);
   // The feature dir sits INSIDE the manifest's directory, so the relative
   // rule yields a bare subpath — no ../ prefix, unlike `row` above.
   const file = 'features-astral/astral.feature';

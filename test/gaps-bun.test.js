@@ -1,0 +1,93 @@
+// @ts-check
+'use strict';
+// test/gaps-bun.test.js -- the declared gaps of Bun (D66, D153, unit 15).
+//
+// One test for each declared difference or limit that is Bun's own. Each
+// passes while the gap exists and turns red, with "this gap is closed: remove
+// its README line and the runner's allowance" and the line's name, when Bun
+// (or a later release of the runner) closes it. Each starts a real Bun.
+//
+// Gaps pinned by a test of the unit that declared them (gap : test file : test name):
+//  a failure while a scenario runs reaches no listener of the runner (Bun fails the running test itself) : test/outside.test.js : Bun gap: a failure while a scenario runs reaches no listener of the runner; Bun fails the running test itself
+//  without a manifest, a timer(0) the last step leaves fails in Bun's own red : test/outside.test.js : Bun gap: without a manifest, a timer(0) the last step leaves runs in the turn the runner waits and fails: Bun's own red, no pending-timer line; a rejection due at once is Bun's own red
+//  a worker of the kind Bun cannot report on (the browser kind) : test/unreported-worker.test.js : executeSteps on Bun, a declared limit: a step starts a worker of the kind Bun cannot report on: green, no line
+//  an end hook registered after the call that clears a timer runs after the judgement (row 11) : test/pending-timers-end.test.js : row 11 on Bun, a declared limit: the judgement comes before an end hook registered after the call, which clears the timer too late
+//  a check killed with SIGKILL leaves its run folder; the run goes on and writes only its pending file : test/bun-check.test.js : a check killed with SIGKILL while Bun runs: the run goes on, its pending file stays as its record, nothing is placed, and the run folder is left (a declared limit)
+//  a failure between tests in a file that claims nothing, beside a scenario that failed as recorded, is hidden (A8) : test/bun-check-table.test.js : the declared gap (A8): a failure between tests beside a scenario that failed as recorded agrees, and the manifest is placed
+//  a failure whose message Bun rewrites cannot be told from the scenario's own : test/bun-check-table.test.js : a row "failed" whose message the runner could not tell in advance (null): agrees, a declared limit
+//  without the check: a run of one test file by path is judged; a test file that skips every title is green : test/file-skips-full-run.test.js : declared limit (D160): Bun without the check cannot tell a run of one test file by path from a full run, so it is judged
+//  without the check, a skip with a manifest is green : test/file-skips-full-run.test.js : declared limit (D161): plain Bun without the check, a test file that skips every title with a manifest is green
+//  a call with no manifest whose test file skips every title is green : test/file-skips-full-run.test.js : declared limit (D162): a call with no manifest whose test file skips every title, checks too, is green (it cannot be told from a stub that runs nothing)
+//  a name filter (-t) that keeps every check and leaves a scenario out is named as a skip : test/untagged-skip.test.js : declared limit: a plain bun test -t is not readable, so a filter that keeps every check and leaves a scenario out is named as a skip
+//  describe.skip around the call: the call runs, its end hook does not : test/untagged-skip.test.js : describe.skip around the whole call: Bun is red by the check's own, untrue line (declared limit: the call runs, its end hook does not), vitest names the scenarios, Node and Deno never run the call (declared limit)
+//
+// Not yet pinned, findings for the next builder: (1) a name filter that reaches only unmet scenarios runs no end hook on Bun and exits 0, all-unmet not judged (DESIGN.md, unit 12): test/host-needs-run.test.js's row "all-unmet: a run in which nothing ran is red ..." judges Node, Deno and vitest; its Bun side was not read. (2) a call bound to another runner in a plain Bun program is not judged for test-file skips (D164, unit 13): test/bun-bound-runner.test.js pins that no manifest is placed there, not the missing skip judgement.
+//
+//  two checks at once in one project may refuse one another (`bun-foreign-run`; first review, F3) : test/bun-check-table.test.js : a pending file of another run: bun-foreign-run
+//
+// Gaps whose new test is here:
+//  an explicit exit in a user end hook hides a test-file skip on Bun without the check (second read, item 2; the older test of that name runs Node only)
+//  a failing worker of the browser kind is not reported by Bun (D97, D126; second read, item 2: the test D126 asks for)
+//  a static ESM import of node:timers or node:timers/promises is not shared with the CommonJS object, so a timer set through it is not counted (first review, F4)
+//  Bun prints no line for a passing test when its output is not a terminal; the passing scenarios are read from its JUnit report (a difference of reporter output, the README's first line of differences)
+const test = require('node:test');
+const assert = require('node:assert');
+const { spawnSync } = require('node:child_process');
+const path = require('node:path');
+const { run } = require('../fixtures/verdict/spawn');
+const { run: runPending } = require('../fixtures/pending/spawn');
+const { closed } = require('./gaps/closed');
+const { runStaticEsm } = require('./gaps/esm-case');
+const { runCase } = require('../fixtures/needs/spawn');
+const { skipBody, MANIFEST, SEED } = require('../fixtures/needs/skipcase');
+
+const ROOT = path.join(__dirname, '..');
+
+test('Bun gap "reporter output off a terminal": a passing test prints no line of its own, a failing one does; the JUnit report holds both', { timeout: 120000 }, () => {
+  const r = spawnSync('bun', ['test', './fixtures/verdict/suite.fixture.js'], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', NODE_TEST_CONTEXT: '' } });
+  if (r.error) throw new Error(`cannot run Bun on this host: ${r.error.message}`);
+  const out = r.stdout + r.stderr;
+  assert.ok(out.includes('(fail) Verdict :: fails at its step'), `a failing test prints its line:\n${out}`);
+  assert.ok(!out.includes('(pass) Verdict :: plain pass'),
+    `${closed('reporter output off a terminal', 'Bun prints no line for a pass off a terminal (the verdict oracle reads its JUnit report instead; drop that branch of verdictOf)')}\n${out}`);
+  assert.deepStrictEqual(run('Bun').verdicts['plain pass'], 'pass', 'the JUnit report holds the pass');
+});
+
+for (const mod of /** @type {const} */ (['node:timers/promises', 'node:timers'])) {
+  test(`Bun gap "ESM import of ${mod}": a timer set through a static import is not counted (green, no line); the same file on Node is (red, the control)`, { timeout: 120000 }, () => {
+    const bun = runStaticEsm('Bun', mod);
+    assert.ok(bun.status === 0 && !bun.counted,
+      `${closed(`ESM import of ${mod}`, 'a timer set through an ESM import of node:timers is not counted on Bun')}\n${bun.out}`);
+    const node = runStaticEsm('Node', mod);
+    assert.ok(node.status !== 0 && node.counted, `the control: the same file on Node:\n${node.out}`);
+  });
+}
+
+// Second read, item 2 (D97, D126): the test D126 asks for. Bun reports nothing
+// of a failing worker of the browser kind: run through executeSteps (which
+// refuses no worker), the step awaits a worker whose code throws and the run is
+// green with nothing said. The control: a failing worker of the Node kind, which
+// Bun does report, makes the same run red.
+test('Bun gap "failing worker of the browser kind": Bun reports nothing of its failure (green, nothing said); a failing worker of the Node kind is reported (red, the control)', { timeout: 120000 }, () => {
+  const env = { ENTRY: 'executeSteps', WORKER_CODE: 'fails', WORKER_AWAIT: '1' };
+  const node = runPending('Bun', { ...env, WORKER: 'node' });
+  assert.notStrictEqual(node.status, 0, `the control: Bun reports the failing worker of the Node kind:\n${node.out}`);
+  assert.ok(node.out.includes('FIXTURE: the worker failed'), node.out);
+  const browser = runPending('Bun', { ...env, WORKER: 'browser' });
+  assert.ok(browser.status === 0 && !browser.out.includes('FIXTURE: the worker failed'),
+    `${closed('failing worker of the browser kind', 'Bun reports nothing of the failure of a worker of the browser kind (D126: a step that starts one is red by unreported-worker; drop that refusal for Bun)')}\n${browser.out}`);
+});
+
+// Second read, item 2: the header named a test that runs Node only. This test starts Bun. A user's end
+// hook that ends the process (afterAll with process.exit(0)) hides a scenario the test file skipped: plain
+// Bun is green and says nothing of the skip. The control: the same file without the exit hook is red by untagged-skip.
+const TWO = 'Feature: Sandboxed\n  Scenario: a sandboxed run is confined\n    Given a thing\n  Scenario: the counter is saved\n    Given a thing\n';
+const SKIP_ONE = { shape: /** @type {const} */ ('wrapper'), match: ['a sandboxed run is confined'] };
+test('Bun gap "explicit exit in a user end hook": a test-file skip is hidden (green, not named); the same file without the exit is red by untagged-skip (the control)', { timeout: 120000 }, () => {
+  const bun = (/** @type {string} */ prefix) => runCase('Bun', { bun: 'plain', features: { 'sandbox.feature': TWO }, files: { [MANIFEST]: SEED }, body: prefix + skipBody('Bun', SKIP_ONE), read: [MANIFEST] });
+  const control = bun('');
+  assert.ok(control.status !== 0 && control.out.includes('untagged-skip'), `the control:\n${control.out}`);
+  const hidden = bun("require('bun:test').afterAll(() => process.exit(0));\n");
+  assert.ok(hidden.status === 0 && !hidden.out.includes('untagged-skip'),
+    `${closed('explicit exit in a user end hook', 'an explicit exit in a user end hook hides a test-file skip on Bun without the check')}\n${hidden.out}`);
+});

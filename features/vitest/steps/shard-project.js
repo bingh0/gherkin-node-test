@@ -58,6 +58,18 @@ export const twoWorlds = {
   },
 };
 export const twofiles = { aa: bound, zz: bound };
+// aa's scenario fails at a step (the manifest integrity steps, D91)
+export const twofilesRed = { aa: (reg) => { reg.define(/^a bound step$/, () => { throw new Error('red'); }); reg.define(/^the outcome is visible$/, () => {}); }, zz: bound };
+const aStep = (reg) => reg.define(/^a step$/, () => {});
+export const samename = { counter: aStep, tally: aStep };
+export const sharedtest = { counter: aStep, totals: aStep };
+export const unboundonly = {};
+export const foreign = { alpha: aStep, gamma: aStep };
+export const twofault = { alpha: aStep, beta: (reg) => { reg.define(/^a step$/g, () => {}); } };
+export const mixed = { glow: aStep };
+export const pairplus = { counter: aStep, tally: aStep, other: aStep };
+export const refusedchar = { alpha: aStep, beta: aStep, gamma: aStep };
+export const notutf8 = { alpha: aStep, beta: aStep, gamma: aStep };
 export const pick = (defs, names) => Object.fromEntries(Object.entries(defs).filter(([k]) => names.includes(k)));
 `;
 
@@ -66,12 +78,25 @@ export const pick = (defs, names) => Object.fromEntries(Object.entries(defs).fil
 const SEED_TEXT = '{"run-manifest":1}\n{"file":"seed.feature","title":"already here","status":"passed"}\n';
 const SEED_TIME = new Date('2001-01-01T00:00:00Z');
 
-const CORPUS = { sharded: 'sharded', shardedRed: 'sharded', lastRed: 'sharded', gammaBare: 'sharded', twoWorlds: 'twofiles', richDefs: 'sharded-rich', twofiles: 'twofiles' };
+const CORPUS = { sharded: 'features/sharded', shardedRed: 'features/sharded', lastRed: 'features/sharded', gammaBare: 'features/sharded',
+  twoWorlds: 'features/twofiles', richDefs: 'features/sharded-rich', twofiles: 'features/twofiles', twofilesRed: 'features/twofiles',
+  // two feature files declaring one feature name; two with one test name (D96, D145)
+  samename: 'fixtures/names/samename', sharedtest: 'fixtures/names/sharedtest',
+  // a folder whose only scenario has no step code (D32)
+  unboundonly: 'fixtures/names/unboundonly',
+  // alpha and gamma are fine; beta does not parse; broken.feature is a directory
+  foreign: 'fixtures/names/foreign',
+  // one scenario unbound and unlisted, one held in the register, one runnable (D32, D55)
+  mixed: 'fixtures/names/mixed',
+  // counter and tally declare one feature name; other has a name of its own (D96)
+  pairplus: 'fixtures/names/pairplus',
+  // alpha is clean but shares its feature name with beta; beta's definer has a global flag (f1)
+  twofault: 'fixtures/names/twofault' };
 
 /**
- * @typedef {{ dir: 'sharded' | 'shardedRed' | 'lastRed' | 'gammaBare' | 'twoWorlds' | 'richDefs' | 'twofiles', only?: string[],
+ * @typedef {{ dir: 'sharded' | 'shardedRed' | 'lastRed' | 'gammaBare' | 'twoWorlds' | 'richDefs' | 'twofiles' | 'twofilesRed' | 'samename' | 'sharedtest' | 'unboundonly' | 'foreign' | 'refusedchar' | 'notutf8' | 'twofault' | 'mixed' | 'pairplus', only?: string[], corpus?: string,
  *   definers?: string[], wip?: any[], manifest?: string, link?: string, wrap?: 'describe.skip',
- *   skipScenario?: string, noopScenario?: string, repeatScenario?: string, dropScenario?: string, badRunDir?: boolean }
+ *   catchIt?: boolean, skipScenario?: string, noopScenario?: string, repeatScenario?: string, dropScenario?: string, badRunDir?: boolean }
  *   | { kind: 'plain' | 'skipUnrelated' | 'todoOwn' | 'collectError' | 'unhandled' }
  *   | { kind: 'skipTest', title: string }
  *   | { kind: 'nested', bin: string, cwd: string, report: string }} Call
@@ -150,7 +175,8 @@ export async function run(specUrl) {
     const runner = wrapped
       ? gnt.bindRunner(Object.assign(wrapperFor(c), { skip: test.skip, todo: test.todo }))
       : await load('vitest.mjs');
-    const go = () => runner.runFeatures(c.target, definers, c.opts);
+    // catchIt: the spec swallows what the call raises, as user code may (D148).
+    const go = () => { try { runner.runFeatures(c.target, definers, c.opts); } catch (e) { if (!c.catchIt) throw e; } };
     if (c.wrap) WRAPS[c.wrap]('wrapped', go); else go();
   }
 }
@@ -189,7 +215,7 @@ function runShardProject(name, files, opt = {}) {
   for (const [file, specs] of Object.entries(files)) {
     const calls = (Array.isArray(specs) ? specs : [specs]).map((spec) => {
       if ('kind' in spec) return spec;
-      const corpusDir = path.join(ROOT, 'features', CORPUS[spec.dir]);
+      const corpusDir = spec.corpus || path.join(ROOT, CORPUS[spec.dir]);
       let target = corpusDir;
       if (spec.link) {
         target = path.join(dir, spec.link);

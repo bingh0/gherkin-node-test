@@ -7,7 +7,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, test } from 'vitest';
+import { afterAll, expect, test } from 'vitest';
 import { lintFeature, runFeatures } from '../../vitest.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -36,19 +36,15 @@ runFeatures(path.join(here, '..', '..', 'features', 'todotag'), {
   'flaky': (reg) => reg.define('boom', () => { throw new Error('todo failure'); }),
 });
 
-runFeatures(path.join(here, '..', '..', 'features', 'partial'), {
-  'partial': (reg) => { reg.define(/^a bound step$/, () => {}); },
-}, {
-  wip: [{ feature: 'partial', scenarios: ['pending thing', 'pending sweep <k>'] }],
-  manifest: manifestFile,
-});
-
-// Registered AFTER the scenarios, so vitest's in-file order runs it last —
-// by then the one wrapped scenario ('ready') has resolved and the manifest
-// must exist, with wip'd constructs recorded as unbound at registration.
-test('the run manifest is written through the adapter', () => {
+// D30: on vitest the manifest is placed at the END of the test file (the
+// runner's own afterAll, after any retries), so it is read in an afterAll
+// registered BEFORE the call below: vitest runs after-hooks in reverse order
+// of registration (its default, sequence.hooks 'stack'), so this one runs
+// after the runner's. By then the one wrapped scenario ('ready') has resolved,
+// and wip'd constructs are recorded as unbound at registration.
+afterAll(() => {
   // Literal relative path — rows are recorded relative to the manifest's own
-  // directory (fixtures/.manifest-out), even though runFeatures above was
+  // directory (fixtures/.manifest-out), even though runFeatures below is
   // handed an absolute dir.
   const file = '../../features/partial/partial.feature';
   const row = (title, status) => JSON.stringify({ file, title, status });
@@ -59,6 +55,13 @@ test('the run manifest is written through the adapter', () => {
     row('pending thing', 'unbound'),
     row('ready', 'passed'),
   ].join('\n') + '\n');
+});
+
+runFeatures(path.join(here, '..', '..', 'features', 'partial'), {
+  'partial': (reg) => { reg.define(/^a bound step$/, () => {}); },
+}, {
+  wip: [{ feature: 'partial', scenarios: ['pending thing', 'pending sweep <k>'] }],
+  manifest: manifestFile,
 });
 
 // The lint surface rides along on the same entry point, so a vitest repo can

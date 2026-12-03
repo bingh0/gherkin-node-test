@@ -23,20 +23,24 @@ jobs:
           - { os: windows-latest, node: 24 }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      # All four runtimes and the project's packages: a test of 0.13.0 starts
+      # Node, Bun, Deno and vitest from one test file (D159). The lane's own
+      # Node is the matrix one.
+      - uses: ./.github/actions/setup-runtimes
         with:
           node-version: ${{ matrix.node }}
       - run: node --test
       # The committed account must match what the run just wrote — a stale
       # run-manifest.ndjson is coverage accounting that silently lies in git
       # history, the exact class the manifest exists to expose. (ubuntu only:
-      # byte determinism across runtimes is its own scenario, held as
-      # unbound debt in the manifest.)
+      # byte determinism across runtimes is the scenario "the bytes do not
+      # depend on the runtime", bound since 0.13.0 in every lane.)
       - run: git diff --exit-code run-manifest.ndjson
         if: matrix.os == 'ubuntu-latest'
 
-  # The same suite, subprocess proofs included, under Bun's native bun:test —
-  # this lane is what keeps the README's "runs on Bun" claim continuously true.
+  # The same suite, subprocess proofs included, under Bun's native bun:test,
+  # through the check — this lane is what keeps the README's "runs on Bun"
+  # claim continuously true.
   bun:
     name: bun / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -46,16 +50,20 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - run: bun test
+      - uses: ./.github/actions/setup-runtimes
+      # The suite runs through the check (gnt-bun-test, `bun ./bun-check.js` in
+      # this repository), as any Bun project that asks for a manifest runs. A
+      # plain `bun test` is red by design here (`no-bun-check`, D82, D109).
+      - run: bun ./bun-check.js
 
   # The same suite again under Deno, which runs it via its native node:test
   # bridge (Deno.test under the hood). --allow-read for the .feature files,
   # --allow-run for the subprocess proofs in test/runner.test.js,
-  # --allow-write scoped to fixtures/.manifest-out for the run-manifest tests
-  # plus run-manifest.ndjson for the intent tier's own committed account
-  # (test/features.test.js) — the manifest opt-in's documented minimum,
-  # nothing wider. This lane keeps the README's "runs on Deno" claim
+  # --allow-write on the folders the manifests are written in (fixtures/.manifest-out
+  # for the run-manifest tests, and the repository's root for the intent tier's
+  # own committed account, test/features.test.js, since 0.13.0 writes a
+  # manifest beside its place and moves it in, D62) — the manifest opt-in's
+  # documented minimum, the manifest's folder, nothing wider. This lane keeps the README's "runs on Deno" claim
   # continuously true.
   deno:
     name: deno / ${{ matrix.os }}
@@ -66,24 +74,23 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-      - run: deno test --allow-read --allow-env --allow-run --allow-write=fixtures/.manifest-out,run-manifest.ndjson --no-check
+      - uses: ./.github/actions/setup-runtimes
+      - run: deno test --allow-read --allow-env --allow-run --allow-write=. --no-check
 
   # The vitest adapter (`gherkin-node-test/vitest`) smoke suite: the bound
   # counter feature must register and pass on a real vitest, guards included.
-  # One OS is enough — the adapter is pure registration plumbing; the
-  # per-OS/per-runtime behavior lives in the three lanes above.
+  # Every OS (D159: every row is proved on every operating system the runners
+  # support), the three typechecks with it.
   vitest:
-    name: vitest adapter / ubuntu
-    runs-on: ubuntu-latest
+    name: vitest adapter / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - run: npm ci
+      - uses: ./.github/actions/setup-runtimes
       - run: npm run test:vitest
       # Strict consumer typecheck (skipLibCheck OFF) of both shipped .d.ts
       # entry points — hand-written vitest.d.ts has no other gate. Run under
@@ -100,8 +107,9 @@ jobs:
       - run: npm run typecheck:js
 
   # The sharding scenarios and edge tests (features/vitest) start a real vitest,
-  # so they run here and not in the node, bun and deno lanes (which prove the
-  # package runs with nothing installed). Every OS: the reporter matches a test
+  # so they run here, in lanes of their own, and not in the whole-suite lanes of
+  # node, bun and deno (they live in features/vitest, outside those lanes'
+  # discovery). Every OS: the reporter matches a test
   # module's id against a worker's reported path, which is spelled differently
   # on Windows. The lane's committed manifest must match its run (ubuntu).
   sharding:
@@ -113,10 +121,63 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - run: npm ci
+      - uses: ./.github/actions/setup-runtimes
       - run: npm run test:sharding
       - run: git diff --exit-code features/vitest/run-manifest.ndjson
         if: matrix.os == 'ubuntu-latest'
+
+  # One small smoke lane for each runtime. Each installs ONLY its own runtime
+  # (the runner's preinstalled others are removed first and their absence is
+  # checked) and runs one small test that loads the package and runs one tiny
+  # feature: it turns red if the package itself reaches for another runtime
+  # (D159). The smoke files carry names no runtime's test discovery matches, so
+  # the whole-suite lanes above never pick them up; each is run by its path.
+  smoke:
+    name: smoke / ${{ matrix.runtime }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [node, bun, deno, vitest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: remove the runtimes this lane does not install
+        shell: bash
+        run: |
+          keep='${{ matrix.runtime }}'
+          [ "$keep" = vitest ] && keep=node
+          for r in node bun deno; do
+            [ "$r" = "$keep" ] && continue
+            for p in $(which -a "$r" 2>/dev/null); do sudo rm -f "$p"; done
+          done
+      - if: matrix.runtime == 'node' || matrix.runtime == 'vitest'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - if: matrix.runtime == 'bun'
+        uses: oven-sh/setup-bun@v2
+      - if: matrix.runtime == 'deno'
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: the other runtimes are absent
+        shell: bash
+        run: |
+          keep='${{ matrix.runtime }}'
+          [ "$keep" = vitest ] && keep=node
+          for r in node bun deno; do
+            [ "$r" = "$keep" ] && continue
+            if command -v "$r" >/dev/null; then echo "$r is still on the PATH"; exit 1; fi
+          done
+      - if: matrix.runtime == 'node'
+        run: node --test smoke/node.smoke.js
+      - if: matrix.runtime == 'bun'
+        run: bun test ./smoke/bun.smoke.js
+      - if: matrix.runtime == 'deno'
+        run: deno test --allow-read --no-check smoke/deno.smoke.js
+      # vitest is the one smoke lane that installs the project's packages: it
+      # is a package, and it runs on Node.
+      - if: matrix.runtime == 'vitest'
+        run: npm ci
+      - if: matrix.runtime == 'vitest'
+        run: npx vitest run --config smoke/vitest.config.mjs

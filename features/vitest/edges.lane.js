@@ -153,13 +153,16 @@ test('a wrapper that skips every test does not hide the unbound-step ratchet', (
   assert.match(run.output, /no manifest part for "gamma"/);
 });
 
-test('the consumer\'s shape: a wrapper that skips some scenarios with a renamed title is green, with the note', () => {
+test('the consumer\'s shape: a wrapper that skips some scenarios with a renamed title is red under untagged-skip, one line for each, and the manifest is untouched (D39, was a note in 0.12.1)', () => {
   const layout = three();
   layout['beta.vitest-spec.mjs'] = { ...layout['beta.vitest-spec.mjs'], skipScenario: 'sweep' };
   const skipped = runShardProject('consumer-shape-skip', layout, { seed: SEED });
-  assert.strictEqual(skipped.status, 0, skipped.output);
-  assert.ok(skipped.untouched('m.ndjson'));
-  assert.match(skipped.output, /run manifest not written for .*sharded: 2 tests were skipped by the test file itself \(first: "Beta :: sweep 1 \[1\] \[host skip: no such host\]"\)/);
+  redUntouched(skipped);
+  for (const k of [1, 2]) {
+    assert.match(skipped.output, new RegExp(`beta\\.feature:2: error\\[untagged-skip\\]: the test file skipped the scenario "Beta :: sweep ${k} \\[${k}\\]", and no need tag on it names a need this host lacks`));
+  }
+  // step-lint: allow unearned-absence -- guarded: the untagged-skip lines are asserted above, so the reporter ran this very judgement; only the 0.12.1 note is absent
+  assert.doesNotMatch(skipped.output, /run manifest not written for|skipped by the test file itself/);
 });
 
 test('an unrelated test.skip in the shard\'s file explains nothing', () => {
@@ -520,4 +523,238 @@ test('R3b: a scenario whose own test ran is not skipped by the test file, whatev
   const run = runShardProject('r3b-decoy', layout, { seed: SEED });
   redUntouched(run);
   assert.match(run.output, /no manifest part for "beta" on a full run/);
+});
+
+// --- D96, D145: names that collide across the shards of one directory -------------
+// Each shard reads the names of every feature file of its directory when it
+// loads, so each shard of such a folder is refused at load on its own: nothing
+// of the folder runs, whatever --shard slice the shard lands in, and the
+// manifest on disk is untouched (D21, D134).
+
+/** Every scenario of every spec file of the run: how many passed. @param {any} run @param {string[]} files */
+const passedScenarios = (run, files) => files.flatMap((f) => [...run.results(f)])
+  .filter(([title, status]) => status === 'passed' && !title.startsWith('refused:') && title.includes(' :: ')
+    && !title.endsWith('step definitions are complete and unambiguous')).length;
+
+const SAMENAME = { 'counter.vitest-spec.mjs': { dir: 'samename', only: ['counter'], manifest: 'm.ndjson' },
+  'tally.vitest-spec.mjs': { dir: 'samename', only: ['tally'], manifest: 'm.ndjson' } };
+const SHAREDTEST = { 'counter.vitest-spec.mjs': { dir: 'sharedtest', only: ['counter'], manifest: 'm.ndjson' },
+  'totals.vitest-spec.mjs': { dir: 'sharedtest', only: ['totals'], manifest: 'm.ndjson' } };
+const BOTH = ['counter.vitest-spec.mjs'];
+
+test('D96: two shards of two files with one feature name are each refused at load: no scenario runs, the older manifest is untouched', () => {
+  const run = runShardProject('names-samename', SAMENAME, { seed: SEED });
+  redUntouched(run);
+  // the places are relative to the project's directory, so only their tails are fixed
+  assert.match(run.output, /\S*names\/samename\/counter\.feature:3: error\[duplicate-feature-name\]: the feature name "Counter" is also declared by \S*names\/samename\/tally\.feature:3\. /);
+  assert.strictEqual(passedScenarios(run, [...BOTH, 'tally.vitest-spec.mjs']), 0, run.output);
+  // each shard is a failed test file on its own (vitest discards the file's registered tests, D148)
+  for (const f of ['counter', 'tally']) assert.ok(run.failed.some((l) => l.includes(`${f}.vitest-spec.mjs`)), `${f} is refused on its own:\n${run.output}`);
+});
+
+test('D96: vitest --shard=1/2 and --shard=2/2 are each red for such a folder', () => {
+  for (const slice of ['1/2', '2/2']) {
+    const run = runShardProject(`names-samename-${slice.replace('/', 'of')}`, SAMENAME, { seed: SEED, args: [`--shard=${slice}`] });
+    redUntouched(run);
+    assert.match(run.output, /error\[duplicate-feature-name\]/, `--shard=${slice}:\n${run.output}`);
+  }
+});
+
+test('D145: two shards whose scenarios share a test name are each refused at load: no scenario runs, the older manifest is untouched', () => {
+  const run = runShardProject('names-sharedtest', SHAREDTEST, { seed: SEED });
+  redUntouched(run);
+  assert.match(run.output, /\S*names\/sharedtest\/counter\.feature:4: error\[duplicate-test-name\]: the scenario "totals :: a total is shown" has the test name "Counter :: totals :: a total is shown", which the scenario "a total is shown" at \S*names\/sharedtest\/totals\.feature:4 also has\./);
+  assert.strictEqual(passedScenarios(run, ['counter.vitest-spec.mjs', 'totals.vitest-spec.mjs']), 0, run.output);
+  for (const f of ['counter', 'totals']) assert.ok(run.failed.some((l) => l.includes(`${f}.vitest-spec.mjs`)), `${f} is refused on its own:\n${run.output}`);
+  for (const slice of ['1/2', '2/2']) {
+    const half = runShardProject(`names-sharedtest-${slice.replace('/', 'of')}`, SHAREDTEST, { seed: SEED, args: [`--shard=${slice}`] });
+    redUntouched(half);
+  }
+});
+
+test('D96: shards of a directory whose files have names of their own run green and write the manifest', () => {
+  const run = runShardProject('names-distinct', three());
+  assert.strictEqual(run.status, 0, run.output);
+  assert.doesNotMatch(run.output, /error\[duplicate-/, run.output);
+  assert.ok(passedScenarios(run, ['alpha.vitest-spec.mjs', 'beta.vitest-spec.mjs', 'gamma.vitest-spec.mjs']) > 0, 'scenarios ran and passed');
+  assert.ok(run.manifestBytes('m.ndjson'), 'the manifest was written');
+});
+
+// --- D32 under vitest ---------------------------------------------------------------
+
+test('D32: a filter that reaches only a scenario with no step code says so, and names no register hold', () => {
+  const layout = three();
+  layout['gamma.vitest-spec.mjs'] = { dir: 'gammaBare', only: ['gamma'], manifest: 'm.ndjson' };
+  const run = runShardProject('d32-nocode', layout, { args: ['-t', 'gamma aspires'] });
+  assert.notStrictEqual(run.status, 0, run.output);
+  assert.match(run.output, /the name filter "gamma aspires" matched no runnable scenario in this run; a scenario it matched has no step code and is in no debt register/);
+  // step-lint: allow unearned-absence -- guarded: the no-code line is asserted above, so the reporter ran this very check; only the register wording is absent
+  assert.doesNotMatch(run.output, /only wip-held ones/);
+});
+
+test('D32: a folder whose only scenario has no step code is red under a filter that matches it', () => {
+  const run = runShardProject('d32-nocode-only', { 'glow.vitest-spec.mjs': { dir: 'unboundonly' } }, { args: ['-t', 'the counter glows'] });
+  assert.notStrictEqual(run.status, 0, run.output);
+  assert.match(run.output, /the name filter "the counter glows" matched no runnable scenario in this run; a scenario it matched has no step code and is in no debt register/);
+});
+
+// --- Second read: the reporter's filter guard ----------------------------------------
+
+test('D32: a consumer\'s own test.todo that the filter also matches does not hide the no-step-code line', () => {
+  const run = runShardProject('d32-with-consumer-todo', { 'glow.vitest-spec.mjs': { dir: 'unboundonly' }, 'todo.vitest-spec.mjs': { kind: 'todoOwn' } },
+    { args: ['-t', 'a consumer todo|counter glows'] });
+  assert.notStrictEqual(run.status, 0, run.output);
+  assert.match(run.output, /a scenario it matched has no step code and is in no debt register/);
+});
+
+test('D32: a filter that matches only a consumer\'s own test.todo beside an unmatched placeholder gets the general line', () => {
+  const run = runShardProject('d32-consumer-todo-only', { 'glow.vitest-spec.mjs': { dir: 'unboundonly' }, 'todo.vitest-spec.mjs': { kind: 'todoOwn' } },
+    { args: ['-t', 'a consumer todo'] });
+  assert.notStrictEqual(run.status, 0, run.output);
+  assert.match(run.output, /ran no scenario in this run: it is misspelled/);
+  // step-lint: allow unearned-absence -- guarded: the general line is asserted above, so the reporter ran this very check
+  assert.doesNotMatch(run.output, /no step code/);
+});
+
+test('a refused folder under a name filter says the refusal, not that the filter guard did not run', () => {
+  const run = runShardProject('refused-with-filter', SAMENAME, { args: ['-t', 'total'] });
+  assert.notStrictEqual(run.status, 0, run.output);
+  assert.match(run.output, /error\[duplicate-feature-name\]/);
+  // step-lint: allow unearned-absence -- guarded: the refusal is asserted above, so the run did fail and the reporter ran
+  assert.doesNotMatch(run.output, /the filter guard did not run/);
+});
+
+// --- A shard reads the other files of its directory only for their names ------------
+
+test('a shard is not refused for a foreign file that does not parse or cannot be read; the shard that runs it is', () => {
+  // alpha and gamma are fine; beta does not parse; broken.feature is a directory.
+  const spec = (/** @type {string} */ n) => ({ dir: 'foreign', only: [n], definers: ['alpha', 'gamma'].filter((d) => d === n) });
+  const alone = runShardProject('foreign-alpha', { 'alpha.vitest-spec.mjs': spec('alpha') }, { args: ['-t', 'a total is shown'] }); // a partial run: the other files are unclaimed on purpose
+  assert.strictEqual(alone.status, 0, alone.output);
+  assert.ok(passedScenarios(alone, ['alpha.vitest-spec.mjs']) > 0, 'alpha\'s scenario ran');
+  const beta = runShardProject('foreign-beta', { 'beta.vitest-spec.mjs': { dir: 'foreign', only: ['beta'] } }, { args: ['-t', 'a total is shown'] });
+  assert.notStrictEqual(beta.status, 0, beta.output);
+  assert.match(beta.output, /beta\.feature:\d+: /, 'the shard that runs the unparseable file refuses it');
+});
+
+/**
+ * A folder of three feature files outside the repository, the middle one
+ * holding a refused character (the repository keeps no such file: the
+ * invisible-characters test reads every feature file it holds). Built from
+ * code, removed by the caller.
+ * @returns {string}
+ */
+function refusedCharCorpus() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gnt-refusedchar-'));
+  for (const n of ['alpha', 'beta', 'gamma']) {
+    const step = n === 'beta' ? 'Given a\u200B step' : 'Given a step';
+    fs.writeFileSync(path.join(dir, `${n}.feature`), `Feature: ${n[0].toUpperCase()}${n.slice(1)}\n  Scenario: a total is shown\n    ${step}\n    Then a step\n`);
+  }
+  return dir;
+}
+
+test('a feature file with a refused character in a shard folder: only the shard that runs it refuses, and no guard fires in the others', () => {
+  const corpus = refusedCharCorpus();
+  const spec = (/** @type {string} */ n) => ({ dir: 'refusedchar', corpus, only: [n], manifest: 'm.ndjson' });
+  const layout = { 'alpha.vitest-spec.mjs': spec('alpha'), 'beta.vitest-spec.mjs': spec('beta'), 'gamma.vitest-spec.mjs': spec('gamma') };
+  const run = runShardProject('refusedchar', layout, { seed: SEED });
+  fs.rmSync(corpus, { recursive: true, force: true });
+  redUntouched(run);
+  assert.match(run.output, /beta\.feature:3: error\[invisible-character\]: column 12 holds U\+200B/, run.output);
+  // the frame's unhandled-error guard (the refusal's own failing test) fires in beta's file alone
+  assert.deepStrictEqual([...run.output.matchAll(/originated in "(\w+)\.vitest-spec/g)].map((m) => m[1]).filter((v, i, a) => a.indexOf(v) === i), ['beta'], run.output);
+  assert.deepStrictEqual(run.failed.filter((l) => /vitest-spec\.mjs/.test(l)).map((l) => l.match(/(alpha|beta|gamma)\.vitest-spec/)?.[1]).filter(Boolean).filter((v, i, a) => a.indexOf(v) === i), ['beta'], run.output);
+  for (const f of ['alpha', 'gamma']) assert.ok(passedScenarios(run, [`${f}.vitest-spec.mjs`]) > 0, `${f} ran its scenario:\n${run.output}`);
+  // step-lint: allow unearned-absence -- guarded: the refusal is asserted above, so the reporter ran
+  assert.doesNotMatch(run.output, /guard|did not run|never ran/i);
+});
+
+/**
+ * The same corpus with the middle file saved in an older one-byte encoding: the
+ * no-break space of its step is the single byte 0xA0 (D149). Built from code,
+ * removed by the caller; the repository keeps no such file.
+ * @returns {string}
+ */
+function badBytesCorpus() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gnt-notutf8-'));
+  for (const n of ['alpha', 'beta', 'gamma']) {
+    const head = `Feature: ${n[0].toUpperCase()}${n.slice(1)}\n  Scenario: a total is shown\n    Given a`;
+    const tail = ' step\n    Then a step\n';
+    fs.writeFileSync(path.join(dir, `${n}.feature`), n === 'beta'
+      ? Buffer.concat([Buffer.from(head), Buffer.from([0xA0]), Buffer.from(tail)]) : Buffer.from(`${head} ${tail.slice(1)}`));
+  }
+  return dir;
+}
+
+test('D149: a feature file that is not valid UTF-8 in a shard folder: only the shard that runs it refuses it, and no guard fires in the others', () => {
+  const corpus = badBytesCorpus();
+  const spec = (/** @type {string} */ n) => ({ dir: 'notutf8', corpus, only: [n], manifest: 'm.ndjson' });
+  const layout = { 'alpha.vitest-spec.mjs': spec('alpha'), 'beta.vitest-spec.mjs': spec('beta'), 'gamma.vitest-spec.mjs': spec('gamma') };
+  const run = runShardProject('notutf8', layout, { seed: SEED });
+  fs.rmSync(corpus, { recursive: true, force: true });
+  redUntouched(run);
+  assert.match(run.output, /beta\.feature:3: error\[not-utf8\]: the file holds a sequence of bytes that is not valid UTF-8, beginning with the byte 0xA0 /, run.output);
+  assert.deepStrictEqual([...run.output.matchAll(/originated in "(\w+)\.vitest-spec/g)].map((m) => m[1]).filter((v, i, a) => a.indexOf(v) === i), ['beta'], run.output);
+  assert.deepStrictEqual(run.failed.filter((l) => /vitest-spec\.mjs/.test(l)).map((l) => l.match(/(alpha|beta|gamma)\.vitest-spec/)?.[1]).filter(Boolean).filter((v, i, a) => a.indexOf(v) === i), ['beta'], run.output);
+  for (const f of ['alpha', 'gamma']) assert.ok(passedScenarios(run, [`${f}.vitest-spec.mjs`]) > 0, `${f} ran its scenario:\n${run.output}`);
+  assert.ok(!run.output.includes('�'), 'no replacement character in the output');
+  // step-lint: allow unearned-absence -- guarded: the refusal is asserted above, so the reporter ran
+  assert.doesNotMatch(run.output, /guard|did not run|never ran/i);
+});
+
+test('D148 and D149: the shard that runs a bad-bytes file catches the refusal itself: the run is still red, and the reporter does not say that the file is run by no test file', () => {
+  const corpus = badBytesCorpus();
+  const spec = (/** @type {string} */ n, catchIt = false) => ({ dir: 'notutf8', corpus, only: [n], manifest: 'm.ndjson', catchIt });
+  const layout = { 'alpha.vitest-spec.mjs': spec('alpha'), 'beta.vitest-spec.mjs': spec('beta', true), 'gamma.vitest-spec.mjs': spec('gamma') };
+  const run = runShardProject('notutf8-caught', layout, { seed: SEED });
+  fs.rmSync(corpus, { recursive: true, force: true });
+  redUntouched(run);
+  assert.match(run.output, /beta\.feature:3: error\[not-utf8\]/, run.output);
+  assert.doesNotMatch(run.output, /is run by no test file/, run.output);
+});
+
+test('f1: shards of one folder with two faults: each shard refuses the first fault of its own files, as one whole call does', () => {
+  // alpha's definer is clean, but its feature name is beta's too (D96); beta's definer has a global flag.
+  const spec = (/** @type {string} */ n) => ({ dir: 'twofault', only: [n], manifest: 'm.ndjson' });
+  const alpha = runShardProject('twofault-alpha', { 'alpha.vitest-spec.mjs': spec('alpha') }, { args: ['-t', 'total'] });
+  const beta = runShardProject('twofault-beta', { 'beta.vitest-spec.mjs': spec('beta') }, { args: ['-t', 'total'] });
+  const whole = runShardProject('twofault-whole', { 'all.vitest-spec.mjs': { dir: 'twofault', manifest: 'm.ndjson' } }, { args: ['-t', 'total'] });
+  for (const run of [alpha, beta, whole]) assert.notStrictEqual(run.status, 0, run.output);
+  assert.match(alpha.output, /error\[duplicate-feature-name\]/, alpha.output);
+  assert.doesNotMatch(alpha.output, /error\[stateful-flag\]/, alpha.output);
+  assert.match(beta.output, /error\[stateful-flag\]/, beta.output);
+  assert.doesNotMatch(beta.output, /error\[duplicate-feature-name\]/, beta.output);
+  // the whole call meets beta's definer first and stops there (D61)
+  assert.match(whole.output, /error\[stateful-flag\]/, whole.output);
+  assert.doesNotMatch(whole.output, /error\[duplicate-feature-name\]/, whole.output);
+});
+
+test('D96: a shard that holds neither file of a colliding pair is refused too, and no scenario of the folder runs', () => {
+  const spec = (/** @type {string} */ n) => ({ dir: 'pairplus', only: [n], manifest: 'm.ndjson' });
+  const run = runShardProject('pairplus', { 'other.vitest-spec.mjs': spec('other') }, { seed: SEED, args: ['-t', 'a total is shown'] });
+  redUntouched(run);
+  assert.match(run.output, /error\[duplicate-feature-name\]: the feature name "Counter" is also declared by /, run.output);
+  assert.strictEqual(passedScenarios(run, ['other.vitest-spec.mjs']), 0, run.output);
+  assert.ok(run.failed.some((l) => l.includes('other.vitest-spec.mjs')), `the shard of other is refused on its own:\n${run.output}`);
+});
+
+test('D32: a filter matching one scenario with no step code and one held in the register gives the no-step-code line, and nothing runs', () => {
+  const run = runShardProject('d32-mixed', { 'glow.vitest-spec.mjs': { dir: 'mixed', wip: [{ feature: 'glow', scenarios: ['the counter gleams'] }] } },
+    { args: ['-t', 'counter (glows|gleams)'] });
+  assert.notStrictEqual(run.status, 0, run.output);
+  assert.match(run.output, /the name filter "counter \(glows\|gleams\)" matched no runnable scenario in this run; a scenario it matched has no step code and is in no debt register/);
+  // step-lint: allow unearned-absence -- guarded: the no-step-code line is asserted above, so the reporter ran this very check
+  assert.doesNotMatch(run.output, /only wip-held ones/);
+});
+
+test('worker reuse (isolate: false, one worker): a refusal at load is still raised once, in its own file, and the files around it are unaffected', () => {
+  const corpus = refusedCharCorpus();
+  const spec = (/** @type {string} */ n) => ({ dir: 'refusedchar', corpus, only: [n], manifest: 'm.ndjson' });
+  const layout = { 'alpha.vitest-spec.mjs': spec('alpha'), 'beta.vitest-spec.mjs': spec('beta'), 'gamma.vitest-spec.mjs': spec('gamma') };
+  const run = runShardProject('refusedchar-reuse', layout, { seed: SEED, config: { isolate: false, fileParallelism: false, maxWorkers: 1 } });
+  fs.rmSync(corpus, { recursive: true, force: true });
+  redUntouched(run);
+  assert.deepStrictEqual([...run.output.matchAll(/originated in "(\w+)\.vitest-spec/g)].map((m) => m[1]).filter((v, i, a) => a.indexOf(v) === i), ['beta'], run.output);
+  for (const f of ['alpha', 'gamma']) assert.ok(passedScenarios(run, [`${f}.vitest-spec.mjs`]) > 0, `${f} ran its scenario:\n${run.output}`);
+  assert.deepStrictEqual(run.failed.filter((l) => /vitest-spec\.mjs/.test(l)).map((l) => l.match(/(alpha|beta|gamma)\.vitest-spec/)?.[1]).filter((v, i, a) => v && a.indexOf(v) === i), ['beta'], run.output);
 });

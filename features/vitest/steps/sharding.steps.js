@@ -5,6 +5,7 @@
 // reporter. Needs vitest installed (npm ci): a run without it is loud, not skipped.
 const assert = require('node:assert');
 const fs = require('node:fs');
+const path = require('node:path');
 const { runShardProject } = require('./shard-project');
 
 /** @param {string[]} names @returns {Record<string, any>} one shard per feature file */
@@ -291,9 +292,20 @@ module.exports = (reg) => {
     assert.deepStrictEqual(w.run.failed, [], w.run.output);
   });
 
-  reg.define(/^the run says the manifest was not written because the test file skipped a test$/, (w) => {
+  reg.define(/^no tag on that scenario names a need$/, (w) => {
+    // The premise, read from the corpus the shard runs: its feature file carries no need tag at all.
+    const text = fs.readFileSync(path.join(__dirname, '..', '..', 'sharded', 'beta.feature'), 'utf8');
+    assert.ok(!/@needs:/.test(text), 'the scenario the test file skips carries no need tag');
+  });
+
+  reg.define(/^the run is red, naming the skipped scenario and saying to declare what it needs of a host$/, (w) => {
+    assert.notStrictEqual(w.run.status, 0, w.run.output);
+    // At the scenario's own line in its feature file ("Sweep <k>" is the outline's, at line 2), in the runner's words.
     assert.match(w.run.output,
-      /gherkin-node-test: run manifest not written for .*sharded: 1 test was skipped by the test file itself \(first: "Beta :: sweep 2 \[2\] \[host skip: no such host\]"\); a manifest needs every scenario's outcome; it can only be refreshed by a full run on a host that runs every scenario/);
+      /[^\s]*features\/sharded\/beta\.feature:2: error\[untagged-skip\]: the test file skipped the scenario "Beta :: sweep 2 \[2\]", and no need tag on it names a need this host lacks\. Tag it @needs:<name> and declare that need, in place of the skip in the test file\./);
+    assert.strictEqual((w.run.output.match(/error\[untagged-skip\]/g) ?? []).length, 1, w.run.output);
+    // the note of 0.12.1 is gone
+    assert.ok(!/was skipped by the test file itself|run manifest not written/.test(w.run.output), w.run.output);
   });
 
   reg.define(/^the run is green$/, (w) => {

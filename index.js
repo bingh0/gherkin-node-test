@@ -79,6 +79,7 @@ const assert = require('node:assert');
 const url = require('node:url');
 const { isMainThread } = require('node:worker_threads');
 const crypto = require('node:crypto');
+const util = require('node:util');
 
 // Under Bun, register tests natively on bun:test: Bun's node:test shim is
 // partial (its own compat docs say "use bun:test instead") and deliberately
@@ -104,7 +105,7 @@ const endHook = isBun ? runnerModule.afterAll : isDeno ? null : runnerModule.aft
  * instead (see runFeature), because focus behaves three different ways on the
  * three runtimes.
  * @param {string} title
- * @param {{ skip?: boolean, todo?: boolean | string }} opts
+ * @param {{ skip?: boolean | string, todo?: boolean | string }} opts
  * @param {() => (void | Promise<void>)} fn
  */
 function registerTest(title, opts, fn) {
@@ -119,6 +120,24 @@ function registerTest(title, opts, fn) {
 }
 
 /**
+ * D18: the registrations whose scenarios are the process's own run, run by the
+ * runtime's own runner. A stub or a host's other runner is run by code that
+ * may fail scenarios on purpose, and is not watched for an early exit.
+ * @type {WeakSet<Function>}
+ */
+const ownRunners = new WeakSet([registerTest]);
+
+/**
+ * D30: the end-of-file hook of a host runner, by the registration bindRunner
+ * made for it. Only the vitest entry hands one in (adapterEndOfFile); a host
+ * runner bound without it places at the last outcome, as before.
+ * @type {WeakMap<Function, (fn: () => any) => void>}
+ */
+const endOfFileHooks = new WeakMap();
+/** @type {WeakMap<Function, (fn: () => any) => void>} the hook by host test function */
+const endOfFileByTest = new WeakMap();
+
+/**
  * Register on a method-form test function — skip/todo as methods rather than
  * options. This is bun:test's shape, and vitest's, which is why bindRunner
  * accepts exactly this shape and nothing wider. The shape is strict about
@@ -130,7 +149,7 @@ function registerTest(title, opts, fn) {
  * stays visible by the same route as on Bun: the todo body throws it.
  * @param {any} t
  * @param {string} title
- * @param {{ skip?: boolean, todo?: boolean | string }} opts
+ * @param {{ skip?: boolean | string, todo?: boolean | string }} opts
  * @param {() => (void | Promise<void>)} fn
  */
 function methodRegister(t, title, opts, fn) {
@@ -164,6 +183,9 @@ function bindRunner(testFn) {
   }
   /** @type {typeof registerTest} */
   const register = (title, opts, fn) => methodRegister(testFn, title, opts, fn);
+  if (testFn === test) ownRunners.add(register);
+  const end = endOfFileByTest.get(testFn);
+  if (end) endOfFileHooks.set(register, end);
   return {
     runFeature: (parsed, registry) => runFeature(parsed, registry, register),
     runFeatureFile: (file, registry) => runFeatureFile(file, registry, register),
@@ -199,13 +221,27 @@ const filesWithRunFeatures = new Set();
 const SELF_FILES = [__filename, url.pathToFileURL(__filename).href];
 
 /**
- * The file whose code called into this module — the first stack frame outside
- * index.js. All three runtimes emit V8-style "at fn (path:line:col)" frames.
- * @returns {string} '' when no frame parses (exotic embedder) — the
- *   main-module half of the key still distinguishes test files there.
+ * Whether two spellings name one file: a path or a file:// URL, with either
+ * separator and either case of a drive letter (the spellings a runtime may
+ * give this module's own frames on Windows). Nothing else is folded.
+ * @param {string} a @param {string} b @returns {boolean}
  */
-function callerFile() {
-  let found = '';
+function sameFile(a, b) {
+  /** @param {string} p */
+  const key = (p) => {
+    if (!p.startsWith('file://')) return testFileKey(p);
+    try { return testFileKey(url.fileURLToPath(p)); } catch { return p; }
+  };
+  return key(a) === key(b);
+}
+
+/**
+ * The first stack frame outside index.js: the file and line of the code that
+ * called into this module. All three runtimes emit V8-style
+ * "at fn (path:line:col)" frames (Deno with a file:// URL for the path).
+ * @returns {{ file: string, line: number } | null} null when no frame parses
+ */
+function callerFrame() {
   for (const frame of (new Error().stack || '').split('\n')) {
     const t = frame.trim();
     if (!t.startsWith('at ')) continue;
@@ -213,10 +249,19 @@ function callerFile() {
     // "at fn (path:1:2)" → path:1:2 — tolerating parens inside the path
     const open = loc.indexOf('(');
     if (open !== -1 && loc.endsWith(')')) loc = loc.slice(open + 1, -1);
-    const m = loc.match(/^(.+):\d+:\d+$/);
-    if (m && !SELF_FILES.includes(m[1])) { found = m[1]; break; }
+    const m = loc.match(/^(.+):(\d+):\d+$/);
+    if (m && !SELF_FILES.includes(m[1]) && !sameFile(m[1], __filename)) return { file: m[1], line: Number(m[2]) };
   }
-  return found;
+  return null;
+}
+
+/**
+ * The file whose code called into this module — see callerFrame.
+ * @returns {string} '' when no frame parses (exotic embedder) — the
+ *   main-module half of the key still distinguishes test files there.
+ */
+function callerFile() {
+  return callerFrame()?.file ?? '';
 }
 
 /** @returns {{ key: string, display: string }} */
@@ -236,7 +281,8 @@ function currentTestFile() {
 /** @typedef {{ name: string, steps: Step[], line: number, tags: string[] }} Scenario */
 /** @typedef {{ name: string, line: number, rows: number, header: string[], headerLine: number, placeholders: string[] }} OutlineMeta */
 /** @typedef {{ line: number, text: string, inBody: boolean }} NarrativeLine */
-/** @typedef {{ feature: string, featureLine: number, background: Step[], scenarios: Scenario[], outlines: OutlineMeta[], narrative: NarrativeLine[], file: string }} ParsedFeature */
+/** @typedef {{ tag: string, line: number }} TagLine */
+/** @typedef {{ feature: string, featureLine: number, background: Step[], scenarios: Scenario[], outlines: OutlineMeta[], narrative: NarrativeLine[], tagLines?: TagLine[], file: string }} ParsedFeature */
 /**
  * A step implementation. `W` is the world's ACCRETED shape — what the steps
  * build up over a scenario, not a constructor contract: the world is born
@@ -253,6 +299,7 @@ function currentTestFile() {
  * @template [W=Record<string, any>]
  * @template {(string | DataTable)[]} [A=(string | DataTable)[]]
  * @typedef {(world: W & { defer(fn: (world: W) => (void | Promise<void>)): void }, ...args: A) => (void | Promise<void>)} StepFn
+ * step-lint: allow rest-signature -- the type of every step callback: the rest is `A`, the handler's own argument list, which the guard reads from the handler
  */
 /**
  * A step-definer module: receives a feature's scoped registry, defines its
@@ -278,17 +325,62 @@ function currentTestFile() {
 class GherkinSyntaxError extends Error {
   /**
    * @param {string} message @param {number} line
-   * @param {'dialect' | 'no-scenarios'} [rule] which lint rule this refusal
+   * @param {'dialect' | 'no-scenarios' | 'invisible-character' | 'near-miss-need-tag'} [rule] which lint rule this refusal
    *   surfaces as — the parser's refusals are the error tier of the lint, and
    *   lintFeature must not have to re-derive which rule fired from message
    *   text. 'dialect' unless the refusal has its own ratified rule name.
+   * @param {{ column: number, codePoint: number }} [found] for the rule
+   *   'invisible-character': where the refused character stands (the column
+   *   counts Unicode code points from 1) and its number.
+   * @param {{ tag?: string, word?: string }} [near] for the rule
+   *   'near-miss-need-tag': the tag, or the word of the tag line, that is nearly a need tag.
    */
-  constructor(message, line, rule = 'dialect') {
+  constructor(message, line, rule = 'dialect', found, near) {
     super(message);
     this.name = 'GherkinSyntaxError';
     this.line = line;
     this.rule = rule;
+    if (found) {
+      this.column = found.column;
+      this.codePoint = found.codePoint;
+    }
+    if (near) this.near = near;
   }
+}
+
+// The flag getters of RegExp.prototype, read from this realm. Each reads the
+// flags a regular expression was made with (its internal slot), whatever
+// realm made it, and whatever a subclass or the object itself overrides.
+const FLAG_GETTERS = /** @type {[string, string][]} */ ([['d', 'hasIndices'], ['g', 'global'],
+  ['i', 'ignoreCase'], ['m', 'multiline'], ['s', 'dotAll'], ['u', 'unicode'], ['v', 'unicodeSets'], ['y', 'sticky']])
+  .map(([ch, name]) => /** @type {const} */ ([ch, Object.getOwnPropertyDescriptor(RegExp.prototype, name)?.get]))
+  .filter(([, get]) => typeof get === 'function');
+const SOURCE_GETTER = /** @type {() => string} */ (Object.getOwnPropertyDescriptor(RegExp.prototype, 'source')?.get);
+
+/**
+ * The source and flags a pattern was made with, or null for a value that is
+ * no regular expression. A regular expression of any realm is read through
+ * the intrinsic getters; an object that only passes `instanceof RegExp` (a
+ * Proxy around one) is read through its own properties, as matching reads it.
+ * @param {unknown} p @returns {{ source: string, flags: string } | null}
+ */
+function regexpParts(p) {
+  if (util.types.isRegExp(p)) {
+    return {
+      source: SOURCE_GETTER.call(p),
+      flags: FLAG_GETTERS.map(([ch, get]) => (/** @type {Function} */ (get).call(p) ? ch : '')).join(''),
+    };
+  }
+  if (p instanceof RegExp) {
+    // Read as matching reads it, then through a built-in expression, so that the
+    // source is in the engine's own form (a slash escaped, a line break escaped):
+    // what is checked, shown and stored is one reading. An invalid reading is null.
+    try {
+      const made = new RegExp(String(p.source), String(p.flags));
+      return { source: SOURCE_GETTER.call(made), flags: FLAG_GETTERS.map(([ch, get]) => (/** @type {Function} */ (get).call(made) ? ch : '')).join('') };
+    } catch { return null; }
+  }
+  return null;
 }
 
 /**
@@ -308,6 +400,1587 @@ function escapeRegExp(s) {
  */
 function featureBase(file) {
   return path.basename(file).replace(/\.feature$/, '');
+}
+
+// --- The whole-sentence form (0.13.0, D4, D5) -----------------------------------
+//
+// A regular-expression pattern is accepted only if it is WRITTEN in the
+// whole-sentence form: its source starts with ^, ends with $, keeps every
+// alternation bar inside a group, and it has no multi-line flag. One pass over
+// the source, which knows escapes, character classes (`[]`, `[^]`, and the
+// nested classes of the v flag) and groups. It never decides what a pattern
+// means: a correct pattern written another way is refused all the same (D5).
+// Decided narrowly, where the docket is silent: an anchor counts only as the
+// very first (^) or very last ($) character of the source, never one inside a
+// group (`^(a$)`, `(^a$)`), after a lookbehind, or escaped or in a class; a
+// bar counts as outside every group at any parenthesis depth of zero, whatever
+// else surrounds it (`^a$|^b$` is refused). The prototype of the docket's
+// evidence (`scan-span.js`) is the same reading.
+
+// An inline modifier group that can turn the multi-line flag on: `(?m:...)`,
+// `(?im:...)`, `(?m-i:...)`. A `m` after the `-` turns it off and is not one.
+const INLINE_MODIFIER = /\(\?([ims]*)(?:-([ims]*))?:/y;
+
+/**
+ * What the form lacks, read from how a pattern is written.
+ * Decided in the build (D5 refuses "the multi-line flag", and the check reads
+ * how a pattern is WRITTEN): an inline modifier group that turns the
+ * multi-line flag on, anywhere outside a class, is that flag written another
+ * way, and is refused under the same fault. A group that turns it off, or sets
+ * only i or s, is not.
+ * @param {{ source: string, flags: string }} parts
+ * @returns {{ noCaret: boolean, noDollar: boolean, bar: boolean, multiline: boolean, inlineM: { index: number, length: number, add: string, rem: string | undefined }[] }}
+ */
+function wholeSentenceReading({ source, flags }) {
+  const v = flags.includes('v');
+  let depth = 0;
+  let cls = 0; // class nesting; above 1 only with the v flag
+  let bar = false;
+  let dollarLast = false;
+  /** @type {{ index: number, length: number, add: string, rem: string | undefined }[]} */
+  const inlineM = [];
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    if (c === '\\') { i++; continue; }
+    if (cls) {
+      // The nesting is needed: in a v-flag class, `[[a]\q{x|y}]` holds a bar after the
+      // inner class closes, and the bar must still count as inside the outer class.
+      if (c === '[' && v) cls++;
+      else if (c === ']') cls--;
+      continue;
+    }
+    if (c === '[') cls = 1;
+    else if (c === '(') {
+      depth++;
+      INLINE_MODIFIER.lastIndex = i;
+      const m = INLINE_MODIFIER.exec(source);
+      if (m && m[1].includes('m')) inlineM.push({ index: i, length: m[0].length, add: m[1], rem: m[2] });
+    } else if (c === ')') depth--;
+    else if (c === '|' && depth === 0) bar = true;
+    else if (c === '$' && i === source.length - 1) dollarLast = true;
+  }
+  return { noCaret: source[0] !== '^', noDollar: !dollarLast, bar, multiline: flags.includes('m'), inlineM };
+}
+
+/**
+ * The body of the whole-sentence form: the source without its own anchors and
+ * without any inline multi-line modifier, in a group when a bar is outside every
+ * group; and what, if anything, makes a form not worth showing.
+ * A body that begins with a lookbehind or \B looks at the text before it. The
+ * form is shown all the same, since whether it still binds depends on what the
+ * pattern means, which the check never decides; the message adds one sentence
+ * that is true either way (decided in the build).
+ * @param {{ source: string, flags: string }} parts
+ * @returns {{ body: string, blocker: string | null }}
+ */
+function wholeSentenceBody(parts) {
+  const r = wholeSentenceReading(parts);
+  let { source } = parts;
+  for (const mod of [...r.inlineM].reverse()) {
+    const add = mod.add.replace(/m/g, '');
+    source = `${source.slice(0, mod.index)}(?${add}${mod.rem ? `-${mod.rem}` : ''}:${source.slice(mod.index + mod.length)}`;
+  }
+  const after = wholeSentenceReading({ source, flags: parts.flags });
+  let body = source.slice(after.noCaret ? 0 : 1, after.noDollar ? source.length : source.length - 1);
+  const blocker = /^\(\?<[=!]/.test(body) ? 'a lookbehind' : body.startsWith('\\B') ? '\\B' : null;
+  if (after.bar) body = `(?:${body})`;
+  return { body, blocker };
+}
+
+/**
+ * The pattern written in the whole-sentence form, with the flags the runner
+ * refuses (m, g, y) left out: `^`, the body, `$`.
+ * @param {{ source: string, flags: string }} parts
+ * @returns {string} `/source/flags`
+ */
+function wholeSentenceForm(parts) {
+  const { body } = wholeSentenceBody(parts);
+  return `/^${body}$/${parts.flags.replace(/[mgy]/g, '')}`;
+}
+
+/** @param {string[]} items @returns {string} "a", "a and b", "a, b and c" */
+function listOf(items) {
+  return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
+}
+
+/** The whole-sentence faults of a pattern, in the order of the template. @param {{ source: string, flags: string }} parts */
+function wholeSentenceFaults(parts) {
+  const r = wholeSentenceReading(parts);
+  return [r.noCaret && 'it does not start with ^', r.noDollar && 'it does not end with $',
+    r.bar && 'it has a bar outside every group',
+    r.multiline ? 'it has the multi-line flag'
+      : r.inlineM.length > 0 && 'it has the multi-line flag, written inside the pattern as a modifier group such as (?m:...)'].filter((f) => typeof f === 'string');
+}
+
+// --- Named refusals (0.13.0) ----------------------------------------------------
+//
+// Every refusal and red that 0.13.0 adds prints as
+//
+//   <place>: error[<name>]: <message>
+//
+// (D143, the names proposal's part A). The place is `file:line`, the path
+// relative to the working directory with `/` separators (D119); a fault in a
+// whole file is `file:` with no line. Where the place cannot be found the line
+// starts at `error[<name>]:` and the message says so, naming no file and no
+// line: the runner never guesses a place. A line the runner prints on its own
+// carries the `gherkin-node-test: ` prefix; a failing test's message is the
+// same text without it. Refusals of earlier releases keep their wording and
+// carry no name (D79).
+//
+// REFUSAL_NAMES is the one table of names. A name is defined here and nowhere
+// else; `refuse` accepts no other. `message` builds the text after
+// `error[<name>]: ` from what the refusal site passes; it is null until the
+// unit that builds that refusal writes it (calling `refuse` with such a name is
+// a TypeError: the refusal is not built). `subject` is the thing whose place
+// could not be found, for the no-place sentence. `reserved` marks the six names
+// whose meaning is fixed and whose wording is settled when they are built.
+
+/**
+ * @typedef {{ runner: 'gnt' | 'gct' | 'both', reserved: boolean, subject: string | null,
+ *   message: ((detail: any) => string) | null }} RefusalName
+ */
+
+/** @param {'gnt' | 'gct' | 'both'} runner @param {boolean} [reserved] @returns {RefusalName} */
+const unbuilt = (runner, reserved = false) => Object.freeze({ runner, reserved, subject: null, message: null });
+
+/**
+ * What a stateful flag does to a step, as the runner matches (String#match):
+ * with g, match returns the matched texts and no groups, so a handler that
+ * takes captured values gets none, on every use (for a pattern that is not
+ * whole-sentence the match is not the whole sentence, and for one with no group
+ * there is nothing to lose: the clause says "matched text" and "a step that
+ * captures values" so that it is true for every pattern); with y, the match starts at
+ * lastIndex and moves it, so the same sentence matches once and is undefined
+ * the next time. With both, g decides what match does. Used by the flag's own
+ * refusal and by the whole-sentence refusal of a pattern that carries one.
+ * Empty when the pattern carries neither.
+ * @param {string} flags
+ */
+function statefulSentence(flags) {
+  const G = 'a match return only the matched text and none of its groups, so a step that captures values '
+    + 'is called without them';
+  const Y = 'each match start where the last one stopped, so one sentence can match once and fail the next time';
+  const g = flags.includes('g');
+  const y = flags.includes('y');
+  if (g && y) {
+    return `the global flag g and the sticky flag y. With g, ${G.replace('a match return', 'a match returns')}; `
+      + `y alone would make ${Y.replace('can match', 'could match')}`;
+  }
+  return g ? `the global flag g, which makes ${G}` : y ? `the sticky flag y, which makes ${Y}` : '';
+}
+
+/** A scenario name on one line: an Examples cell may hold a line break (second read, 3.1). @param {string} name */
+const oneLine = (name) => String(name).replace(/\r?\n/g, '\\n');
+
+/** @type {Readonly<Record<string, RefusalName>>} */
+const REFUSAL_NAMES = Object.freeze({
+  // What an author wrote (part A2, rows 1-13)
+  'whole-sentence': Object.freeze({
+    runner: /** @type {const} */ ('both'),
+    reserved: false,
+    subject: 'definition',
+    /** @param {{ pattern: RegExp, parts?: { source: string, flags: string } }} d */
+    message: ({ pattern: p, parts: given }) => {
+      const parts = given ?? /** @type {{ source: string, flags: string }} */ (regexpParts(p));
+      // A stateful flag is refused as well (D8): the form shown leaves it out,
+      // so that fixing this refusal does not lead into the next one; and the
+      // sentence says what the flag would do to the step, as the flag's own
+      // refusal does.
+      const stateful = statefulSentence(parts.flags);
+      const also = stateful
+        ? ` It also carries ${stateful}. The accepted form shown leaves ${/g/.test(parts.flags) && /y/.test(parts.flags) ? 'both flags' : 'the flag'} out.`
+        : '';
+      const { blocker } = wholeSentenceBody(parts);
+      const fix = `Write it as ${wholeSentenceForm(parts)}.${blocker
+        ? ` The pattern begins with ${blocker}, which looks at the text before it; in the form shown nothing comes before it, `
+          + 'so check that the form still matches what you meant.' : ''}`;
+      return `the pattern /${parts.source}/${parts.flags} is not written in the whole-sentence form: `
+        + `${listOf(wholeSentenceFaults(parts))}.${also} ${fix} `
+        + 'The pattern may still be correct; it is refused because the check reads how a pattern is written, never what it means.';
+    },
+  }),
+  'stateful-flag': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: false,
+    subject: 'definition',
+    /** @param {{ pattern: RegExp, parts?: { source: string, flags: string } }} d */
+    message: ({ pattern: p, parts: given }) => {
+      const { source, flags } = given ?? /** @type {{ source: string, flags: string }} */ (regexpParts(p));
+      const rest = flags.replace(/[gy]/g, '');
+      const fixed = wholeSentenceForm({ source, flags: rest });
+      const both = flags.includes('g') && flags.includes('y');
+      return `the pattern /${source}/${flags} carries ${statefulSentence(flags)}. Remove the flag${both ? 's' : ''}: ${fixed}.`;
+    },
+  }),
+  // D11: `kind` is what analyzeSignature found the handler to be. The pattern
+  // is printed as the author wrote it: a regular expression as /source/flags,
+  // an exact string in double quotes (decided in the build, unit 3).
+  'unreadable-handler': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: false,
+    subject: 'definition',
+    /** @param {{ pattern: RegExp | string, parts: { source: string, flags: string } | null, kind: string }} d */
+    message: ({ pattern, parts, kind }) => `the handler of ${parts ? `/${parts.source}/${parts.flags}` : JSON.stringify(pattern)} `
+      // A class's constructor list can be read; what is true of it is that a step
+      // cannot call it (decided in the fix round after the first review, unit 3).
+      + `is ${kind}. ${kind === 'a class' ? 'A step cannot call a class' : 'Its parameters cannot be read'}, `
+      + 'so the guard cannot check that it takes what the sentence produces. '
+      + 'Pass a plain function, such as (w, amount) => { ... }.',
+  }),
+  // D13, D14: the registry's first lookup closes it. The pattern is printed as
+  // the author wrote it, as the handler refusal does; a regular-expression-like
+  // value that cannot be read is named "a pattern" (decided in the build, unit 4).
+  'late-definition': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: false,
+    subject: 'definition',
+    /** @param {{ pattern: unknown, parts: { source: string, flags: string } | null }} d */
+    message: ({ pattern, parts }) => `${parts ? `/${parts.source}/${parts.flags}` : typeof pattern === 'string' ? JSON.stringify(pattern) : 'a pattern'} `
+      + 'is defined after the runner began looking up sentences. '
+      + 'The set of definitions is frozen once matching has started. '
+      + 'Define every step before the first scenario runs.',
+  }),
+  // D15, D16, D65, D137: one name for every refused character. The column is
+  // 1-based and counted in Unicode code points (part A1); the character is
+  // named by its number and the name in REFUSED_CHARACTERS, never by the runtime.
+  'invisible-character': Object.freeze({
+    runner: /** @type {const} */ ('both'),
+    reserved: false,
+    subject: 'character',
+    /** @param {{ column: number, codePoint: number }} d */
+    message: ({ column, codePoint }) => `column ${column} holds ${refusedCharacterText(codePoint)}, `
+      + 'a character a reader cannot see for what it is. Nothing from this file runs. '
+      + 'Remove or replace it; a text that needs it names it by its number and builds it in step code.',
+  }),
+  // Host needs (unit 12, stage one; part A2 rows 6, 8, 9, 10, 32, 33).
+  'undeclared-need': Object.freeze({
+    runner: /** @type {const} */ ('both'),
+    reserved: false,
+    subject: 'tag',
+    /** @param {{ name: string, dir: string }} d */
+    message: ({ name, dir }) => `the tag @needs:${name} names the need "${name}", which the needs of "${dir}" do not declare. `
+      + `Declare it there once, with a sentence and a check, or pass the existing declaration to "${dir}", or remove the tag.`,
+  }),
+  'unused-need': Object.freeze({
+    runner: /** @type {const} */ ('both'),
+    reserved: false,
+    subject: 'declaration',
+    /** @param {{ name: string, dir: string, via?: NeedVia | null }} d */
+    message: ({ name, dir, via }) => `the needs of "${dir}" declare "${name}"${needSite(via)}, and no scenario in "${dir}" carries @needs:${name}. `
+      + `Remove it from the needs of "${dir}", or tag the scenarios there that need it.`,
+  }),
+  'unexplained-need': Object.freeze({
+    runner: /** @type {const} */ ('both'),
+    reserved: false,
+    subject: 'declaration',
+    /** @param {{ name: string, word: string | null, via?: NeedVia | null }} d */
+    message: ({ name, word, via }) => `the need "${name}"${needSite(via)} ${word === null ? 'has no explanation'
+      : `is explained in one word ("${word}")`}. Explain it in a sentence, such as `
+      + '"These scenarios start a sandbox, and this host cannot make one."',
+  }),
+  'undecided-need': Object.freeze({
+    runner: /** @type {const} */ ('both'),
+    reserved: false,
+    subject: 'declaration',
+    /** @param {{ name: string, raised?: string, answered?: string, via?: NeedVia | null }} d */
+    message: ({ name, raised, answered, via }) => `the check of the need "${name}"${needSite(via)} ${raised !== undefined
+      ? `raised an error: ${raised}` : `answered ${answered}, not true or false`}. `
+      + 'A need is never taken as present or lacking on a guess. Make the check answer true or false, at once and without waiting.',
+  }),
+  // Which repeat counts as "a second time" is B3's question 1, settled in the
+  // build of unit 12: see needRegistry.
+  'duplicate-need': Object.freeze({
+    runner: /** @type {const} */ ('both'),
+    reserved: false,
+    subject: 'declaration',
+    /** @param {{ name: string, first: Place | null, via?: NeedVia | null }} d */
+    message: ({ name, first, via }) => `the need "${name}"${needSite(via)} is declared a second time; the first declaration is at `
+      + `${first ? placeText(first) : 'a place that could not be found'}. A need has one declaration: keep one.`,
+  }),
+  // D39, D110, D111 (part A2 row 11). Printed by the runner when the process
+  // (Node, Bun, Deno) or the run (vitest, by the reporter) ends, not raised:
+  // the skip is a test the runtime never ran, so there is no code of the
+  // user's to throw into. One line for each scenario.
+  'untagged-skip': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: false,
+    subject: 'scenario',
+    /** @param {{ scenario: string }} d `scenario` as "<Feature> :: <title>" */
+    message: ({ scenario }) => `the test file skipped the scenario "${oneLine(scenario)}", and no need tag on it names a need this host lacks. `
+      + 'Tag it @needs:<name> and declare that need, in place of the skip in the test file.',
+  }),
+  'duplicate-feature-name': Object.freeze({
+    runner: /** @type {const} */ ('both'),
+    reserved: false,
+    subject: 'feature file',
+    /** @param {{ name: string, other: Place }} d */
+    message: ({ name, other }) => `the feature name "${name}" is also declared by ${placeText(other)}. `
+      + 'Give each feature file in a folder a name of its own.',
+  }),
+  'near-miss-need-tag': Object.freeze({
+    runner: /** @type {const} */ ('both'),
+    reserved: false,
+    subject: 'tag',
+    /** @param {{ tag?: string, word?: string }} d */
+    message: ({ tag, word }) => `${word !== undefined ? `the word ${word} on this tag line` : `the tag ${tag}`} looks like a need tag and is not one. `
+      + 'Write a need tag as @needs: and the need\'s name, in lowercase letters, digits and hyphens, beginning with a letter, '
+      + 'such as @needs:sandbox; put each tag after its own @.',
+  }),
+  // Reds about the run (rows 14-24)
+  // D67 as restated by D155, D107, D117, D156 (part A2 row 14). Printed by the
+  // runner when the test file ends, not raised: nothing of the user's is
+  // running then to throw into.
+  // DECIDED IN THE BUILD (unit 10): no place. The template's "<test file>"
+  // and "set at <file>:<line>" are left out: the place a timer was set is
+  // not where the leftover work is (row 5: work an earlier scenario left),
+  // and a stack for every timer set during a scenario is a cost for every
+  // run; the scenario is the diagnostic the ruling asks for. The template is
+  // corrected in NAMES-PROPOSAL.md (D143) and the wording listed for the owner.
+  // Two wordings under one name (D155): `unseen` where the runtime drops the
+  // timers when the test file ends (Deno, Bun, vitest, Node told to end at
+  // once), `left` on Node otherwise, where Node waits for them and a failure
+  // in one is still seen.
+  'pending-timer': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: false,
+    subject: null,
+    /** @param {{ how: 'unseen' | 'left', scenarios: string[], unknown: boolean, withheld: boolean }} d */
+    message: ({ how, scenarios, unknown, withheld }) => {
+      const parts = [];
+      if (scenarios.length > 0) {
+        parts.push(how === 'left'
+          ? 'timers were still pending when the scenarios ended, and the run left work behind.'
+          : 'the test file ended with timers still pending, and their failures cannot be seen.');
+        const named = scenarios.map((sc) => `set while this scenario was running: "${oneLine(sc)}"`).join('; ');
+        parts.push(`${named.charAt(0).toUpperCase()}${named.slice(1)}.`);
+      }
+      // D158's wording. Not used in 0.13.0: the second witness was not kept
+      // (vitest's own list holds a timer of no test's; unit 10's hand-over).
+      if (unknown) {
+        parts.push(`${scenarios.length > 0 ? 'One more timer' : 'a timer'} is still pending that the runner did not see `
+          + 'being set, so it cannot say which scenario was running when it was set.');
+      }
+      parts.push(`The run is red because a timer was still pending when the test file ended${withheld
+        ? ', and writes no manifest' : ''}: a run with pending work is not done. `
+        + 'Await the work, or clear every timer before the scenario ends, its deferred cleanups included.');
+      return parts.join(' ');
+    },
+  }),
+  // D124, D126 (part A2 row 15). The place: the line of the user's code that
+  // started the worker (the first frame of the stack outside the runner and the
+  // runtime), or none when it cannot be found.
+  'unreported-worker': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: false,
+    subject: 'worker',
+    /** @param {{ scenario: string, runtime: 'Deno' | 'Bun', withheld: boolean }} d */
+    message: ({ scenario, runtime, withheld }) => {
+      const node = runtime === 'Deno';
+      return `a step of "${oneLine(scenario)}" started a worker of the ${node ? 'Node kind (node:worker_threads)' : 'browser kind (Worker)'}, `
+        + `whose failures ${runtime} cannot report. The run is red${withheld ? ' and writes no manifest' : ''}. `
+        + `Two ways out: start a worker of the ${node ? 'browser' : 'Node'} kind, which ${runtime} reports on; `
+        + `or tag the scenario with a need, so that ${runtime} records it as unmet.`;
+    },
+  }),
+  // D28, D29, D84, D135 (part A2 row 16). Printed by the runner, not raised:
+  // the failure arrives in a listener, outside any code the runner could throw
+  // into. No place: the code that started the work is not known, only the
+  // scenario that was running when the failure landed.
+  // DECIDED IN THE BUILD (unit 9): when no scenario is running the line says
+  // "while no scenario was running", where the template says "after every
+  // scenario had ended": a failure between two scenarios or while the file
+  // loads is not after every scenario, and the runner cannot tell these apart
+  // (a filter may leave scenarios that never run).
+  'failure-outside-step': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: false,
+    subject: null,
+    /** @param {{ scenario: string | null, error: string, manifest: string | null, deno: boolean }} d */
+    message: ({ scenario, error, manifest, deno }) => 'a failure that did not come through a step was seen '
+      + `${scenario === null ? 'while no scenario was running' : `while "${oneLine(scenario)}" ran`}: ${error}. `
+      + `The run is red${manifest === null ? '' : `, and the manifest ${manifest} was withheld: no row is guessed`}. `
+      + 'Await or handle the work that failed; it may have been started by an earlier scenario.'
+      + (deno ? ' If it comes from a worker your code listens to, mark the failure as handled: '
+        + 'call event.preventDefault() in that listener.' : ''),
+  }),
+  // D18 (part A2 row 17). The process is already ending, so the line is printed
+  // by the exit judge (installExitJudge), not raised. No place: the call that
+  // ended the process is not found reliably on every runtime, and the frame
+  // names no place it cannot find (decided in the build, unit 8).
+  'early-exit': Object.freeze({
+    runner: /** @type {const} */ ('both'),
+    reserved: false,
+    subject: null,
+    /** @param {{ scenario: string, when: 'running' | 'failed' }} d `scenario` as "<Feature> :: <title>" */
+    message: ({ scenario, when }) => `the process ended early, with code 0, ${when === 'running'
+      ? `while the scenario "${oneLine(scenario)}" was running`
+      : `after the scenario "${oneLine(scenario)}" had failed`}. `
+      + 'The run is red. Remove the exit call, or let the step throw.',
+  }),
+  // D134 (part A2 row 18, the runner's template). No single place: the run as
+  // a whole ended unplaced, so the name has no subject and the frame prints
+  // no "could not be found" sentence (unit 1's hand-off). Raised by the vitest
+  // reporter, whose placing follows the tests (see its exit listener).
+  'unplaced-manifest': Object.freeze({
+    runner: /** @type {const} */ ('both'),
+    reserved: false,
+    subject: null,
+    // Unit 11: the Bun check raises it too, in the check's own wording (part A2
+    // row 18, "Check:"), for a test file that asked for a manifest and wrote no
+    // pending file; `testFile` given selects that wording.
+    /** @param {{ path: string, testFile?: string }} d the manifest and the test file, relative to the working directory */
+    message: ({ path: manifest, testFile }) => (testFile === undefined
+      ? `the run ended before its manifest ${manifest} was placed. `
+        + 'Where a manifest was asked for and none is placed, the run cannot be green. '
+        + 'Let the process end by itself after the last scenario.'
+      : `${testFile} asked for the manifest ${manifest} and wrote no pending file: something ended that file's run `
+        + 'before every scenario\'s outcome was recorded, such as a call to process.exit or a crash. '
+        + 'No manifest was placed. Let that file\'s run reach its end.'),
+  }),
+  // D48, part A2 row 19. Printed by the runner at the end of the run, with the
+  // prefix of the older filter line; not raised (the end hook throws).
+  'all-unmet': Object.freeze({
+    runner: /** @type {const} */ ('both'),
+    reserved: false,
+    subject: null,
+    /** @param {{ dir: string, filter: string | null, filtered: boolean, count: number, needs: string[], restSkipped: boolean }} d */
+    message: ({ dir, filter, filtered, count, needs, restSkipped }) => `no scenario ran in ${JSON.stringify(dir)}`
+      + `${filter !== null ? ` under the name filter ${filter}` : filtered ? ' under the name filter' : ''}: `
+      + `${count} scenario(s) need what this host lacks (${needs.join(', ')})${restSkipped ? ' and the rest are skipped' : ''}. `
+      + `A run in which nothing ran is never green. Run it on a host that has ${needs.join(', ')}, or choose other scenarios.`,
+  }),
+  'host-lacks-need': Object.freeze({
+    runner: /** @type {const} */ ('both'),
+    reserved: false,
+    subject: 'declaration',
+    /** @param {{ name: string, via?: NeedVia | null }} d */
+    message: ({ name, via }) => `this host is declared to have every need, and the check of the need "${name}"${needSite(via)} answered no. `
+      + 'Give the host what it lacks, or stop declaring that it has every need.',
+  }),
+  // D130 (part A2 row 21). Raised where a full run on Bun would place its
+  // manifest, when no check started the run (unit 11, bunCheckRun). No place:
+  // the fault is how the run was started.
+  'no-bun-check': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: false,
+    subject: null,
+    /** @param {{ path: string, set: boolean }} d the manifest, relative; whether GNT_BUN_RUN was set */
+    message: ({ path: manifest, set }) => `on Bun the manifest ${manifest} is put in place only by the check that follows `
+      + `the tests, and this full run found no check: GNT_BUN_RUN is not set${set ? ', or does not name a check that is running' : ''}. `
+      + 'Run the tests through gnt-bun-test; if you did, a setup file or preload has cleared GNT_BUN_RUN from the environment.',
+  }),
+  // D132 (part A2 row 22). The place is the file under the pending name, as a
+  // whole file (no line).
+  'foreign-pending-file': Object.freeze({
+    runner: /** @type {const} */ ('both'),
+    reserved: false,
+    subject: 'file',
+    message: () => 'this file has the name of the manifest\'s pending file and does not carry the runner\'s mark, '
+      + 'so the runner does not touch it and writes no manifest. Move or remove it.',
+  }),
+  'copy-start-failed': unbuilt('gct'),
+  'copy-stopped': unbuilt('gct'),
+  // The Bun check (rows 25-31; unit 11). Raised by the check (bun-check.js),
+  // which prints them and places no manifest; never thrown in a test file.
+  // Every path in a detail is relative to the working directory.
+  'bun-report-unchanged': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: false,
+    subject: 'file',
+    /** @param {{ config: string }} d the configuration file that names the report */
+    message: ({ config }) => 'this report has the same SHA-256 as before the check started Bun, so this run did not write it. '
+      + `No manifest was placed. Make the report path in ${config} one Bun can write.`,
+  }),
+  // DECIDED IN THE BUILD (unit 11): for the check's own report file, which no
+  // configuration names, the template's "the path <configuration file> names"
+  // reads "the path the check gave Bun". A question for the owner.
+  'bun-report-missing': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: false,
+    subject: null,
+    /** @param {{ report: string, config: string | null, folder: string | null }} d `folder`: the report's folder, when it does not exist */
+    message: ({ report, config, folder }) => `this run wrote no report at ${report}, `
+      + `${config === null ? 'the path the check gave Bun' : `the path ${config} names`}`
+      + `${folder === null ? '' : `; the folder ${folder} does not exist`}. No manifest was placed. `
+      + `${folder === null ? 'Find in Bun\'s output above why Bun wrote no report' : 'Create the folder or change the path'}.`,
+  }),
+  // DECIDED IN THE BUILD (unit 11): a report the check cannot read as Bun's
+  // JUnit report (cut short, or not Bun's) is this name's third case, with
+  // the same fix. A question for the owner.
+  'bun-report-scenarios-differ': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: false,
+    subject: 'file',
+    /** @param {{ testFile?: string, listed?: string, held?: string, unreadable?: string }} d */
+    message: ({ testFile, listed, held, unreadable }) => `${unreadable !== undefined
+      ? `the report cannot be read as Bun's JUnit report: ${unreadable}`
+      : `for ${testFile}, ${listed !== undefined
+        ? `the report lists "${oneLine(listed)}", which the pending file does not hold`
+        : `the pending file holds "${oneLine(String(held))}", which the report does not list`}`}. `
+      + 'No manifest was placed. Check that no other run writes this report at the same time, and run the tests again.',
+  }),
+  'bun-foreign-run': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: false,
+    subject: 'file',
+    /** @param {{ found: string, run: string }} d */
+    message: ({ found, run }) => `the pending file carries the run id ${found}, not this run's ${run}; another run wrote it. `
+      + 'No manifest was placed. Run the tests again, one run at a time.',
+  }),
+  // DECIDED IN THE BUILD (unit 11): a project configuration whose report path
+  // the check cannot read (a form beyond the subset it reads, part B1
+  // question 6) is this name's fourth case: the check refuses rather than
+  // guess where Bun writes its report. A question for the owner.
+  'bun-start-failed': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: false,
+    subject: null,
+    /** @param {{ folder?: string, error?: string, inside?: string, bun?: string, config?: string, why?: string }} d */
+    message: (d) => `the check could not start: ${d.config !== undefined
+      ? `it could not read where ${d.config} sends Bun's report: ${d.why}. `
+        + `Write the report path in ${d.config} as [test.reporter] junit = "<path>", or leave it out.`
+      : d.bun !== undefined ? `it could not start Bun: ${d.bun}.`
+        : `${d.inside !== undefined
+          ? `the system's temporary folder ${d.inside} is inside the project, and Bun's report must be kept outside it`
+          : `it could not make its run folder under ${d.folder}: ${d.error}`}. `
+          + 'Point TMPDIR (TEMP on Windows) at a writable folder outside the project.'}`,
+  }),
+  // Reserved (D143); the wording is the build's (unit 11), from part A2's draft.
+  'bun-exit-disagrees': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: true,
+    subject: null,
+    /** @param {{ code: number, failure?: { name: string, testFile: string } }} d */
+    message: ({ code, failure }) => (failure === undefined
+      ? `Bun ended with code ${code}, and its report shows no failing test that the pending files of this run explain: `
+        + 'a failure came between tests, as an error thrown while a test file loaded or after its last test. '
+        + 'Work left by one test file can fail during another, so no manifest of this run is placed. '
+        + 'Find that error in Bun\'s output above and fix it.'
+      : `Bun ended with code ${code}, and its report shows a failure of "${oneLine(failure.name)}" in ${failure.testFile} `
+        + 'that the pending files of this run do not explain. '
+        + 'Work left by one test file can fail during another, so no manifest of this run is placed. '
+        + 'Fix that failure, or move its test out of this run, and run the tests again.'),
+  }),
+  // Reserved (D143); the wording is the build's (unit 11).
+  'bun-report-disagrees': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: true,
+    subject: 'file',
+    /**
+     * @param {{ name: string, testFile: string, shows: string, pending?: string, status: string,
+     *   failure?: { bun: string | null, runner: string } }} d `pending` absent: a check of the runner's own;
+     *   `failure`: both say it failed, with different messages (the first review's F1)
+     */
+    message: ({ name, testFile, shows, pending, status, failure }) => (failure !== undefined
+      ? `the report shows a failure for "${oneLine(name)}" in ${testFile} ${failure.bun === null ? 'with no message'
+        : `with the message "${oneLine(failure.bun)}"`}, and the runner recorded that ${pending === undefined ? 'check of its own' : 'scenario'} `
+        + `failing with "${oneLine(failure.runner)}". Work left by an earlier scenario or test file failed while it ran. `
+        + 'No manifest was placed. '
+      : `the report shows ${shows} for "${oneLine(name)}" in ${testFile}, `
+        + `and ${pending === undefined ? `the runner recorded that check of its own as ${status}`
+          : `the pending file ${pending} records it as ${status}`}. `
+        + 'Work left by an earlier scenario or test file may have failed while it ran. No manifest was placed. ')
+      + `Find in Bun's output above what failed while "${oneLine(name)}" ran, and fix it.`,
+  }),
+  // Faults the docket implies (rows 32-38)
+  'invalid-need-name': Object.freeze({
+    runner: /** @type {const} */ ('both'),
+    reserved: false,
+    subject: 'declaration',
+    /** @param {{ name: any, via?: NeedVia | null }} d */
+    message: ({ name, via }) => `the need name ${typeof name === 'string' ? `"${oneLine(name)}"` : shown(name)}${needSite(via)} cannot be written in a need tag. `
+      + 'Use lowercase letters, digits and hyphens, beginning with a letter, such as "sandbox-tool".',
+  }),
+  'malformed-needs': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: false,
+    subject: null,
+    /** @param {{ what: 'no-check' | 'explanation' | 'needs' | 'every', name?: any, got?: any, via?: NeedVia | null }} d */
+    message: ({ what, name, got, via }) => {
+      const n = typeof name === 'string' ? `need("${oneLine(name)}", ...)` : 'need(...)';
+      return `${what === 'no-check' ? `${n}${needSite(via)} has no check`
+        : what === 'explanation' ? `the explanation of ${n}${needSite(via)} is not a string`
+          : what === 'needs' ? `needs must be an array of need(...) declarations, got ${shown(got)}`
+            : `everyNeedMet takes only true, got ${shown(got)}; leave it out on a host not declared to have every need`}.`;
+    },
+  }),
+  'duplicate-test-name': Object.freeze({
+    runner: /** @type {const} */ ('both'),
+    reserved: false,
+    subject: 'scenario',
+    // Part A2 row 34 gives the first scenario's title and the other's place;
+    // the feature line asks for both scenarios named, so the other's title
+    // is added (decided by the unit 6 builder, for review).
+    /** @param {{ title: string, testName: string, other: Place, otherTitle: string }} d */
+    message: ({ title, testName, other, otherTitle }) => `the scenario "${title}" has the test name "${testName}", `
+      + `which the scenario "${otherTitle}" at ${placeText(other)} also has. A test name points at one scenario; `
+      + 'rename one of them, avoiding " :: " inside a feature name or title.',
+  }),
+  'needs-disagree': unbuilt('gnt', true),
+  // Reserved (D143); the wordings below are the build's (unit 11).
+  'bun-pending-file-changed': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: true,
+    subject: 'file',
+    message: () => 'the rows of this pending file do not match the SHA-256 its first line carries, so something changed it '
+      + 'after the runner wrote it. No manifest was placed. Leave the pending file alone while the tests and the check run, '
+      + 'and run them again.',
+  }),
+  // Its fix never sends a full run around the check (part A2 row 37).
+  'bun-check-argument': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: true,
+    subject: null,
+    /** @param {{ arg: string, why: string, fix: string }} d */
+    message: ({ arg, why, fix }) => `gnt-bun-test was given ${arg}, ${why}. No test ran. ${fix}`,
+  }),
+  'bun-shared-manifest': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: true,
+    subject: null,
+    /** @param {{ path: string, files: string[] }} d the manifest and the test files, relative */
+    message: ({ path: manifest, files }) => `the test files ${files.join(' and ')} of this run both asked for the manifest `
+      + `${manifest}, and each would write it complete for its own scenarios only. No manifest was placed. `
+      + 'Give each test file\'s runFeatures call a manifest of its own.',
+  }),
+  // PROPOSED NAME, NOT YET APPROVED BY THE OWNER (D116, D149): `not-utf8` is the
+  // build's own. It is not one of the 38 names of part A2; the owner decides it.
+  // The wording is written on the pattern of part A2 and ends with its fix
+  // (D69). The place (file and the line of the first bad byte) comes from the
+  // frame. A file read with a replacement character in place of its bad bytes is
+  // what this refusal forbids.
+  'not-utf8': Object.freeze({
+    runner: /** @type {const} */ ('both'),
+    reserved: false,
+    subject: 'file',
+    /** @param {{ byte: number }} d */
+    message: ({ byte }) => `the file holds a sequence of bytes that is not valid UTF-8, beginning with the byte 0x${byte.toString(16).toUpperCase().padStart(2, '0')} `
+      + '(a file saved in an older encoding holds bytes like it). Nothing from this file runs, and no bad byte is read as a replacement character. '
+      + 'Save the file as UTF-8.',
+  }),
+  // D166: the two reds of 0.13.0 that had words and no name. Not rows of part A2:
+  // listed for the owner in NAMES-PROPOSAL.md, "Names added in the build".
+  // An object that looks like a regular expression and whose source and flags
+  // cannot be read (a Proxy with no trap for them, a getter that throws).
+  'unreadable-pattern': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: false,
+    subject: 'definition',
+    message: () => 'the pattern looks like a regular expression, but its source and flags cannot be read. '
+      + 'The registry matches only with a source and flags it could read. '
+      + 'Pass a plain regular expression or an exact string.',
+  }),
+  // The manifest could not be put in its place when the process ended. Printed,
+  // not raised: no user code runs then. The place is the manifest's own path,
+  // as for foreign-pending-file; `reason` is the first line of what failed.
+  'manifest-placing-failed': Object.freeze({
+    runner: /** @type {const} */ ('gnt'),
+    reserved: false,
+    subject: null,
+    /** @param {{ reason: string }} d */
+    message: ({ reason }) => `the manifest could not be placed when the process ended: ${reason}. The run is red. `
+      + 'Make the manifest\'s path one this process can write, a file in a folder that exists, and run again.',
+  }),
+});
+
+/**
+ * A named refusal is a plain Error; this map tells it from any other throw and
+ * holds its name. A subclass or an own property would print beside the
+ * message when the error leaves the test file (Node shows the class name and
+ * the properties), and users read the message only.
+ * @type {WeakMap<Error, string>}
+ */
+const refusalNames = new WeakMap();
+
+/** @typedef {{ file: string, line?: number }} Place */
+
+/**
+ * The place of the user's code that called into this module: the first stack
+ * frame outside index.js. Null when that frame names no absolute path or
+ * file:// URL — the runner does not guess (D119). Bun, in strict code, drops
+ * the frame of a caller whose last act was the call (proper tail calls): a
+ * definer written `(reg) => reg.define(...)` leaves Bun's native `map` frame
+ * (`native:1:11`) first, which names no path, so the place is "not found"
+ * rather than a line further down the stack.
+ * @returns {Place | null}
+ */
+function callerPlace() {
+  const frame = callerFrame();
+  if (!frame) return null;
+  // Node (ESM) and Deno name a module by its file:// URL. Bun names its
+  // modules by plain paths, and gives a file:// URL only to code built by
+  // eval or new Function, naming the enclosing file with the line of the
+  // evaluated source: a guess, so no place.
+  if (frame.file.startsWith('file://')) return isBun ? null : { file: url.fileURLToPath(frame.file), line: frame.line };
+  return path.isAbsolute(frame.file) ? frame : null;
+}
+
+/**
+ * The place of a line of a feature file, as the parser knows it. `line`
+ * omitted: the fault is in the whole file.
+ * @param {string} file @param {number} [line] @returns {Place}
+ */
+function featurePlace(file, line) {
+  return { file: path.resolve(file), line };
+}
+
+/**
+ * `file:line` (or `file` for a whole file), relative to the working directory
+ * with `/` separators on every platform.
+ * @param {Place} place @returns {string}
+ */
+function placeText(place) {
+  const rel = path.relative(process.cwd(), place.file).split(path.sep).join('/');
+  // A whole file is its path alone; the line's separator follows (part A2).
+  return place.line === undefined ? rel : `${rel}:${place.line}`;
+}
+
+/**
+ * The text of a named refusal, built and not raised. Throws a TypeError for a
+ * name not in REFUSAL_NAMES or one whose message is not built yet.
+ * @param {string} name a key of REFUSAL_NAMES
+ * @param {Place | null} place null when the place could not be found
+ * @param {any} detail what the name's message builder reads
+ * @returns {string}
+ */
+function refusalText(name, place, detail) {
+  const entry = Object.hasOwn(REFUSAL_NAMES, name) ? REFUSAL_NAMES[name] : null;
+  if (!entry || !entry.message) {
+    throw new TypeError(`refuse: "${name}" is ${entry ? 'a name whose refusal is not built' : 'not a refusal name'}`);
+  }
+  const text = entry.message(detail);
+  // A name with no subject has no single place (part A1): it starts at
+  // `error[<name>]:` and says nothing about a place (unit 1's hand-off).
+  if (place) return `${placeText(place)}: error[${name}]: ${text}`;
+  return entry.subject === null ? `error[${name}]: ${text}`
+    : `error[${name}]: ${text} The place of this ${entry.subject} could not be found.`;
+}
+
+/**
+ * Every named refusal raised in this process, in order. `shown` turns true
+ * when a failing test of the runner's own (`refused: <name>`) has failed with
+ * it. A refusal once raised is never green (D148): whatever the code around it
+ * does with the error (catches it, ends the process, filters the test out),
+ * the guards armed in `refuse` turn the run red from this record unless that
+ * test has shown it.
+ * `owner` is the step registry whose `define` raised it, or null when none did
+ * (see createManifestWriter, `owners`). `unowned`: a refusal carried from a
+ * worker that landed when no scenario was alive (listenForCarried).
+ * @type {{ err: Error, shown: boolean, owner: object | null, unowned?: boolean }[]}
+ */
+const refusalsRaised = [];
+/**
+ * Deno: how many refusals were on record when the unload event began (-1 before
+ * it). Taken by a listener registered when this module loads, so it runs before
+ * every listener of the user's. A refusal raised after that point, inside a
+ * user's unload listener, has no guard of its own: a listener added during the
+ * dispatch does not run in it (second read, 3A).
+ */
+let unloadMark = -1;
+if (/** @type {any} */ (globalThis).Deno) globalThis.addEventListener('unload', () => { unloadMark = refusalsRaised.length; });
+
+/**
+ * Arm the guards that turn the run red from the record when nothing else
+ * showed this refusal. Per runtime, the one hook that runs at the end of the
+ * test file whatever was filtered or caught:
+ *  - Deno: the unload event (Deno.exit(1));
+ *  - vitest: an error thrown from a timer, which vitest reports as unhandled;
+ *  - Bun: node:test's after (through Bun's shim), which throws; Bun fires no
+ *    'exit' event at a normal end;
+ *  - Node and Bun: one process 'exit' listener, for a process that ends with a
+ *    success code (process.exit(0)) before the file's end; it prints every
+ *    refusal not shown and turns the code to 1.
+ * The 'exit' listener is the smallest guard for a recorded refusal only; the
+ * general rule for a process that ends early (D18) is judged by the same
+ * listener (installExitJudge).
+ * @param {{ err: Error, shown: boolean, owner: object | null }} entry
+ */
+function armRefusalGuards(entry) {
+  const line = `gherkin-node-test: ${entry.err.message}`;
+  const red = 'a refusal was raised and no failing test of the runner\'s own showed it: the run is red '
+    + '(see the gherkin-node-test line above)';
+  const atEnd = () => {
+    if (entry.shown) return;
+    console.error(line);
+    throw new Error(red);
+  };
+  if (isDeno) {
+    globalThis.addEventListener('unload', () => {
+      if (entry.shown) return;
+      console.error(line);
+      /** @type {any} */ (globalThis).Deno.exit(1);
+    });
+    return;
+  }
+  if (/** @type {any} */ (globalThis).__vitest_worker__) {
+    // vitest: an error thrown from a timer is an unhandled error, which turns
+    // the run red whatever was filtered, skipped or caught, and whatever entry
+    // point bound the runner; no hook reaches every case (a filter that skips
+    // the whole file skips its afterAll, and a hook cannot be added from a
+    // running test or hook).
+    // The real timer: the runner's own is never noted (unit 10).
+    realSetTimeout(() => {
+      if (entry.shown) return;
+      throw new Error(line);
+    }, 0);
+    return;
+  }
+  // Unit 10, item 9: Bun refuses an end hook inside a worker thread ("Cannot
+  // use afterAll() in a Worker", measured 1.4.4), which replaced the refusal
+  // thrown there; in a worker the refusal is carried to the parent run
+  // (carryToParent) and the exit guard below is the worker's own.
+  if (isBun && !inWorkerThread) {
+    // node:test's `after`, through Bun's shim: it holds at load and inside a
+    // running test of either kind, where bun:test's afterAll hangs a test the
+    // shim is running.
+    // Registering it threw nowhere we could make it throw (at load, in a
+    // test, in a hook); if it ever does, only the exit guard below is left,
+    // and Bun fires no 'exit' event at a normal end. Outside `bun test` the refusal below is the answer (D164).
+    // D164 (unit 18): outside `bun test` (a runner bound in a plain Bun program) bun refuses the hook and that error
+    // would replace this refusal at its caller: the refusal then reaches the caller as raised, and the exit guard
+    // below is the program's own guard. NARROWEST CHOICE, marked for the owner.
+    try { require('node:test').after(atEnd); } catch { /* not inside bun test: see above */ }
+  }
+  installExitJudge();
+}
+
+/**
+ * What the runner knows about the scenarios when a process ends: the scenarios
+ * running now (one at a time inside one process; an array so that a user's own
+ * concurrency cannot lose one) and the first scenario that failed (D18).
+ * @type {{ running: string[], failed: string | null }}
+ */
+const exitWatch = { running: [], failed: null };
+
+let exitJudgeInstalled = false;
+
+// --- Failures outside a step (D28, D29, D84, D135; unit 9) -------------------
+//
+// A failure that did not come through a step (an unhandled rejection, an
+// uncaught error of a timer, an immediate, a microtask, an emitter, a stream,
+// a browser-kind worker on Deno), as the runner's listeners saw it. What each
+// runtime lets the runner see (measured: Node 24.22, Bun 1.4.4, Deno 2.9.6):
+//  - Node: process 'uncaughtExceptionMonitor' (observes only: it changes
+//    nothing Node does) and 'unhandledRejection' (node:test's harness has its
+//    own listener, so one more changes nothing either). Node's test runner
+//    fails the run itself; the runner adds the line and withholds the manifest.
+//  - Deno: the global 'error' and 'unhandledrejection' events. deno test ends
+//    GREEN on every one of these by itself (and runs no process 'exit'
+//    listener at a normal end), so the runner turns the run red: an unload
+//    listener ends the process with 1, unless the process is already ending
+//    with a code of its own (see installOutsideWatch).
+//  - Bun: nothing reaches a listener of either kind. Bun fails the test that
+//    is running itself, and pins a failure due at once after its last test on
+//    that last test; the run is red but the runner, seeing nothing, places
+//    this run's manifest (a declared gap, unit 11's check is the route;
+//    test/outside.test.js pins it). Later work never runs: Bun ends the file.
+//  - vitest: a listener of the runner's in the worker would make vitest drop
+//    its own report (V2), so none is installed there; the reporter judges from
+//    the run's unhandled errors (vitest-reporter.mjs).
+
+/**
+ * Every failure the listeners saw, in order: its first line and the scenario
+ * running when it landed (the last one started; unit 8's marker).
+ * DECIDED IN THE BUILD (unit 9): the window is the process, not a recorder's
+ * life: a failure seen while the file loads, or by an earlier test file of a
+ * shared process, withholds every manifest placed after it.
+ * @type {{ error: string, scenario: string | null }[]}
+ */
+const outsideSeen = [];
+/** The manifests a recorder of this process will place and has not placed yet (as given). @type {Set<string>} */
+const manifestsPending = new Set();
+/** The manifests a printed failure-outside-step line has named as withheld. @type {Set<string>} */
+const manifestsNamed = new Set();
+
+// --- The placing at the end of the process (D151; unit 9b) -------------------
+//
+// On Node and Deno a recorder whose call is complete writes the pending file
+// and is listed here; the manifest is moved into its place when the process
+// ends, from the one exit listener (Node, and Deno's process.exit), Deno's
+// unload event (the end of a test file under deno test: Deno runs no exit
+// listener there) or the Deno.exit wrapper, whichever comes first. Every step
+// of it is synchronous (lstat, open and read, write, rename, unlink), since
+// nothing after an exit listener or an unload listener runs.
+
+/**
+ * Manifests whose pending file is written and whose placing waits for the end.
+ * @type {{ manifestPath: string, m: string, text: string, runId: string, withheld: () => boolean }[]}
+ */
+const placingsAtEnd = [];
+let placedAtEnd = false;
+
+/**
+ * Unit 13, first review (F1, F2): set when the process is ended by an explicit
+ * `process.exit` call (wrapped in the exit judge below; a direct `Deno.exit` runs no judge of skips, measured). A scenario
+ * with no outcome in such a process was not reached: it is not one the test
+ * file skipped, and the run is not whole.
+ */
+let explicitExit = false;
+
+/**
+ * Unit 13, first review (F1): is this run known not to be a whole run? Node: a
+ * name pattern or a skip pattern is on its command line (the flags the filter
+ * guard reads). Bun: the check says the run is partial (its mark, which a call
+ * with a bound wrapper reads too). Deno: the filter is not readable (declared limit).
+ * @returns {boolean}
+ */
+function runIsNotWhole() {
+  if (explicitExit) return true;
+  if (isBun) return bunCheckRun().accepted?.partial === true;
+  if (isDeno) return false;
+  // Fix round, first review F1: `--test-only` is a run filter of Node's own (a file with no only test runs nothing).
+  return flagValues(process.execArgv, '--test-name-pattern').length > 0 || flagValues(process.execArgv, '--test-skip-pattern').length > 0
+    || process.execArgv.includes('--test-only')
+    // Second read, finding 2.2: a shard (`--test-shard=N/M`, M above 1) runs part of the test files: not a full run.
+    || flagValues(process.execArgv, '--test-shard').some((v) => Number(v.split('/')[1]) > 1);
+}
+
+/**
+ * D161 (unit 13b): can this run's name filter be read? Then a call whose own checks did not run either, with scenarios
+ * that have no outcome, is a test file that skipped them (a filter that skips the checks is seen as one). Node: the
+ * flags. Bun: only a run the check started (its mark says whether the run is partial). Deno, and Bun without the
+ * check: no (declared limit): a run in which a check did not run is not judged there.
+ * @returns {boolean}
+ */
+function filterIsReadable() {
+  if (isDeno) return false;
+  if (isBun) return bunCheckRun().accepted !== null;
+  return true;
+}
+
+/**
+ * D39, D110 (unit 13): what each call that asked for a manifest and is placed
+ * by its own process (Node, Bun, Deno) says at the end: the scenarios its
+ * test file skipped, which have no outcome although every check of the call
+ * ran. Each answers a list; a call's judge also withholds its manifest (D21,
+ * D110: nothing was ever written, the pending file included).
+ * @type {Set<() => { scenario: string, place: Place | null }[]>}
+ */
+const fileSkipJudges = new Set();
+let skipsJudged = false;
+
+/**
+ * Print one `untagged-skip` line for each scenario a test file skipped, once
+ * per process. Not a refusal that is raised: it is judged when the process ends.
+ * @returns {boolean} true when a line was printed (the run is red)
+ */
+function judgeFileSkips() {
+  if (skipsJudged) return false;
+  skipsJudged = true;
+  let red = false;
+  for (const judge of fileSkipJudges) if (printFileSkips(judge())) red = true;
+  return red;
+}
+
+/** @param {{ scenario: string, place: Place | null }[]} skipped @returns {boolean} true when a line was printed */
+function printFileSkips(skipped) {
+  for (const s of skipped) console.error(`gherkin-node-test: ${refusalText('untagged-skip', s.place, { scenario: s.scenario })}`);
+  return skipped.length > 0;
+}
+
+/**
+ * Place every manifest that waits for the end, once per process. A manifest
+ * is withheld when anything that withholds it was seen before now (D28, D21);
+ * its pending file then stays as the record of what that run saw (D132), as
+ * after a failed check. A placing that fails cannot fail a test any more: its
+ * line is printed here and the caller turns the run red (D134).
+ * @returns {boolean} true when a placing failed
+ */
+function placeAtEnd() {
+  if (placedAtEnd) return false;
+  placedAtEnd = true;
+  let failed = false;
+  for (const p of placingsAtEnd) {
+    manifestsPending.delete(p.manifestPath);
+    // No line is printed for a manifest withheld here: a refusal has its own
+    // line, and a failure outside a step named this manifest when it was
+    // seen (the first failure of the process names every manifest still
+    // pending, and this one was pending from its recorder's start until just
+    // above; one seen before its call was complete stopped armForExit).
+    // Fix round after the first review (F7): the line printed here could not
+    // be reached and was removed.
+    if (p.withheld()) continue;
+    try {
+      // The pending name changed hands between the last outcome and now.
+      if (pendingState(p.m) === 'foreign') {
+        failed = true;
+        console.error(`gherkin-node-test: ${refusalText('foreign-pending-file', featurePlace(pendingPath(p.m)), null)}`);
+        continue;
+      }
+      placeFromPending(p.m, p.text, p.runId);
+    } catch (e) {
+      // DECIDED IN THE BUILD (unit 9b): an error of the file system at the end
+      // has no name of its own (the 0.12.1 write failure was the raw error
+      // thrown from the last scenario); the line says what was not placed and
+      // why, in the frame's prefix. Named in unit 20 (D166).
+      failed = true;
+      // D166: named `manifest-placing-failed`, through the frame's text builder.
+      console.error(`gherkin-node-test: ${refusalText('manifest-placing-failed', featurePlace(p.manifestPath),
+        { reason: failureFirstLine(e) })}`);
+    }
+  }
+  return failed;
+}
+
+/**
+ * The first line of what failed, as the runtime gave it. It never throws: it
+ * runs inside the runtime's own report of the failure, and a throw here would
+ * replace that report with its own (first review, F9).
+ * DECIDED IN THE FIX ROUND (unit 9): a value that cannot be turned into text
+ * (a null-prototype object, a throwing toString) is named by a fixed text; an
+ * Error whose stack cannot be read is named by its name and message.
+ * @param {unknown} x
+ */
+function failureFirstLine(x) {
+  /** @param {() => string} f @returns {string | null} */
+  const tryText = (f) => { try { return f(); } catch { return null; } };
+  if (x instanceof Error) {
+    const fromStack = tryText(() => String(x.stack ?? '').split(/\r?\n/)[0]);
+    if (fromStack) return fromStack;
+    const named = tryText(() => `${x.name}: ${x.message}`.split(/\r?\n/)[0]);
+    if (named !== null) return named;
+  } else {
+    const text = tryText(() => String(x).split(/\r?\n/)[0]);
+    if (text !== null) return text;
+  }
+  return 'a value that cannot be shown as text';
+}
+
+/** @param {{ error: string, scenario: string | null }} seen @param {string | null} manifest */
+function outsideLine(seen, manifest) {
+  const shown = manifest === null ? null : path.relative(process.cwd(), path.resolve(manifest)).split(path.sep).join('/');
+  return `gherkin-node-test: ${refusalText('failure-outside-step', null,
+    { scenario: seen.scenario, error: seen.error, manifest: shown, deno: isDeno })}`;
+}
+
+/**
+ * A listener saw a failure outside a step: record it and, for the first one of
+ * the process, print the one line (D61: one per run), naming every manifest
+ * that is now withheld. A refusal of the runner's own is not one of these: it
+ * has its own line and its own guards.
+ * @param {unknown} x
+ */
+function seeOutside(x) {
+  if (x instanceof Error && refusalNames.has(x)) return;
+  const seen = { error: failureFirstLine(x), scenario: exitWatch.running[exitWatch.running.length - 1] ?? null };
+  outsideSeen.push(seen);
+  if (outsideSeen.length > 1) return;
+  if (isDeno) denoRedAtUnload();
+  if (manifestsPending.size === 0) console.error(outsideLine(seen, null));
+  for (const m of manifestsPending) {
+    manifestsNamed.add(m);
+    console.error(outsideLine(seen, m));
+  }
+}
+
+/** Code the process is ending with by an explicit Deno.exit (set by the wrapper in installExitJudge). @type {number | null} */
+let denoExiting = null;
+
+/**
+ * Deno: the run is red. Registered when the first failure is seen, so that a
+ * user's own unload listener registered earlier (an end hook that ends the
+ * process with a code of its own) runs first, and its code is kept.
+ */
+function denoRedAtUnload() {
+  globalThis.addEventListener('unload', () => {
+    if (denoExiting !== null) return;
+    denoEndRed();
+  });
+}
+
+/** Deno, inside an unload listener: end the process with 1. */
+function denoEndRed() {
+  // This listener ends the process, so a refusal's own unload listener,
+  // registered after it, would never run (D148, second read 4A): say every
+  // refusal not yet shown here.
+  for (const e of refusalsRaised) {
+    if (!e.shown) { e.shown = true; console.error(`gherkin-node-test: ${e.err.message}`); }
+  }
+  /** @type {any} */ (globalThis).Deno.exit(1);
+}
+
+/**
+ * Install the listeners that see a failure outside a step. Called once, by
+ * installExitJudge, on Node, Bun and Deno for a run of the runtime's own
+ * runner. A listener here never handles a failure: it does not call
+ * preventDefault, it is not an 'uncaughtException' listener (which would stop
+ * Node from failing), and it holds nothing that keeps the process alive.
+ */
+function installOutsideWatch() {
+  if (isDeno) {
+    // The global events: they carry a browser-kind worker's failure too (r5).
+    // Every one counts, whatever its defaultPrevented says: Deno's own
+    // node:test layer marks each of these as handled (a listener installed
+    // after it sees true, one installed before it sees false; measured), which
+    // is why deno test ends green. A worker's failure that the author marks as
+    // handled on the worker itself never reaches the global event (measured),
+    // so it is not counted.
+    // DECIDED IN THE BUILD (unit 9): a global listener of the author's own
+    // that marks the failure as handled does not take it back: it cannot be
+    // told from Deno's own marking (a declared limit).
+    globalThis.addEventListener('error', (/** @type {any} */ ev) => { seeOutside(ev.error ?? ev.message); });
+    globalThis.addEventListener('unhandledrejection', (/** @type {any} */ ev) => { seeOutside(ev.reason); });
+    return;
+  }
+  process.on('uncaughtExceptionMonitor', (err) => seeOutside(err));
+  process.on('unhandledRejection', (reason) => seeOutside(reason));
+}
+
+/**
+ * D18: print the one early-exit line when a scenario is running, or one has
+ * failed; true when it printed. The caller has seen the success code.
+ * @returns {boolean}
+ */
+function announceEarlyExit() {
+  // The scenario that started last: one that timed out leaves its marker behind (its
+  // promise never settles, so its finally never runs), and the one running now is later
+  // (second read, 6.2).
+  const scenario = exitWatch.running[exitWatch.running.length - 1] ?? exitWatch.failed;
+  if (scenario === null || scenario === undefined) return false;
+  console.error(`gherkin-node-test: ${refusalText('early-exit', null,
+    { scenario, when: exitWatch.running.length > 0 ? 'running' : 'failed' })}`);
+  return true;
+}
+
+/**
+ * The one place where the runner judges an ending process (unit 8 takes unit
+ * 1's listener into it). One process 'exit' listener, installed when the
+ * first scenario is registered or the first refusal is raised, whichever is
+ * first, so that it runs before the listeners user code registers later:
+ *  - a refusal on record that no failing test of the runner's own showed is
+ *    printed, and a success code becomes a failure (D148; not on Deno, whose
+ *    unload guard does it);
+ *  - D18: a success code while a scenario was running, or after a scenario
+ *    failed, prints one `early-exit` line and becomes a failure code. A
+ *    process that ends with a failure code keeps it, and an end with every
+ *    scenario passed and none running stays green with no line (D57, D17).
+ * Deno runs no exit listener for a direct Deno.exit(), only for process.exit
+ * (measured, Deno 2.9), so there Deno.exit is wrapped too: a call that no
+ * listener judged is judged at the call. Not installed under vitest, which
+ * turns an exit into a failure of the calling test itself (V1).
+ * D19, declared and not fixed: a listener that code registers after this one
+ * and that resets the code wins; the scenario named is the one running when
+ * the process ended. A signal: a process killed by one runs no exit listener
+ * (Node, Bun) and the system records its own failure; the judge is not
+ * involved.
+ */
+function installExitJudge() {
+  if (exitJudgeInstalled || /** @type {any} */ (globalThis).__vitest_worker__) return;
+  exitJudgeInstalled = true;
+  let listenerRan = false;
+  // First review, F2: an explicit exit leaves scenarios unrun, which is not a skip by the test file.
+  const realProcessExit = process.exit;
+  process.exit = /** @type {typeof process.exit} */ (function exit(/** @type {any[]} */ ...args) {
+    // Second read, 1.5: `node --test --test-force-exit` ends the child by calling this very function from inside its own
+    // test runner (the direct caller is a node:internal/test_runner frame). That is the run ending, not a cut short.
+    const caller = String(new Error().stack).split('\n')[2] ?? '';
+    if (!/node:internal\/test_runner\//.test(caller)) explicitExit = true;
+    return /** @type {any} */ (realProcessExit).apply(this, args);
+  });
+  // A refusal that leaves the test file uncaught is printed by the runtime,
+  // and Node's test harness then ends the process without an 'exit' event,
+  // so this guard does not print it a second time there. Bun gives no such
+  // signal: its guard line is printed beside Bun's own.
+  process.on('exit', (given) => {
+    listenerRan = true;
+    // The code as it stands now: a listener registered BEFORE this one (a
+    // definer's, a step file's top level) may have reset it already; D19's
+    // limit names only code that runs later.
+    // On Node a code that is not set now is 0 for Node too, whatever the exit was
+    // given: a listener before this one cleared it (second read, 4A).
+    const code = process.exitCode === undefined ? (isDeno || isBun ? given : 0) : Number(process.exitCode);
+    const open = isDeno ? [] : refusalsRaised.filter((e) => !e.shown);
+    for (const e of open) console.error(`gherkin-node-test: ${e.err.message}`);
+    let red = open.length > 0;
+    if (code === 0 && announceEarlyExit()) red = true;
+    // Unit 8's open point, closed (unit 9): a failure seen outside a step is a
+    // failure of the run; its line was printed when it was seen. On Deno this
+    // line and its twin in the Deno.exit wrapper below back each other: a
+    // user's unload hook calling process.exit(0) passes through both, so no
+    // row can show either one alone deciding; removed together, the row "exit
+    // judge on Deno: ... the user's end hook ends with 0: red" turns red
+    // (first review, F7). On Node, Node's harness is red already.
+    if (outsideSeen.length > 0) red = true;
+    // Unit 10: judged at the end of the test file (armTimerJudge); its line is printed.
+    // Second read, 3.3: a host end hook that ends the process first never
+    // reaches that moment: what is still pending is judged here.
+    judgeAtExit();
+    if (timersPendingSeen) red = true;
+    // D151: the placing at the end, after everything above was judged.
+    if (placeAtEnd()) red = true;
+    // D39 (unit 13): a scenario the test file skipped. Judged with the placing: a call with such a scenario never wrote its pending file.
+    if (judgeFileSkips()) red = true;
+    if (red && code === 0) process.exitCode = 1;
+  });
+  installOutsideWatch();
+  if (isDeno) {
+    const D = /** @type {any} */ (globalThis).Deno;
+    // D151 on Deno: deno test ends each test file with the unload event and
+    // runs no exit listener there (measured, Deno 2.9.6: one file, two files,
+    // and --parallel; each file has its own copy of the runner; a timer still
+    // pending is dropped, I/O already done has run). Registered here, when the
+    // first recorder or scenario is made, so it runs before the unload
+    // listeners a failure or a refusal registers later; a user's own unload
+    // listener registered earlier runs first.
+    globalThis.addEventListener('unload', () => {
+      if (denoExiting !== null) return;
+      // A refusal an unload listener of the user's raised and caught before this
+      // one has no guard (a listener added during the dispatch does not run in
+      // it): judged here, so the run is red with its line (second read, 3A).
+      // Refusals raised before the event have their guards, which run later.
+      const inUnload = unloadMark >= 0 && refusalsRaised.slice(unloadMark).some((e) => !e.shown);
+      // Unit 10 (D155): the moment of judging on Deno. deno test has run the
+      // file's hooks and drops every pending timer at this event; judged
+      // before the placing, which the judgement withholds.
+      const timersRed = judgeTimers();
+      const skipsRed = judgeFileSkips();
+      if (placeAtEnd() || inUnload || timersRed || skipsRed) denoEndRed();
+    });
+    const real = D.exit;
+    D.exit = function exit(/** @type {number | undefined} */ code) {
+      // D151: the placing comes first, whatever the code (a direct Deno.exit
+      // runs no exit listener and, at code 0, no unload listener either).
+      // Unit 10: the pending timers are judged before it, as in the unload listener.
+      const timersRed = judgeAtExit();
+      const placingFailed = placeAtEnd();
+      // No judgement of test-file skips here: an explicit exit leaves scenarios unrun, which is not a skip (first review, F2, F4).
+      // process.exit on Deno runs the listener above and then reaches this
+      // function: it was judged there, and a listener that reset the code
+      // after the judge keeps the limit D19 declares.
+      // The code as Deno will read it: a string, false or '' reach it as 0 (second read, 4.2).
+      if (Number(code ?? D.exitCode ?? 0) === 0) {
+        // The unload guard of a refusal may sit behind a user hook that ends the
+        // process first (second read, 4.1): the recorded refusal is judged here too.
+        const open = refusalsRaised.filter((e) => !e.shown);
+        for (const e of open) console.error(`gherkin-node-test: ${e.err.message}`);
+        let red = open.length > 0;
+        if (!listenerRan && announceEarlyExit()) red = true;
+        // Printed when it was seen (unit 9); backs the exit listener's twin above (F7).
+        if (outsideSeen.length > 0) red = true;
+        if (placingFailed || timersRed || timersPendingSeen) red = true;
+        if (red) { denoExiting = 1; return real.call(this, 1); }
+      }
+      // An explicit code of the process's own: the outside guard keeps it.
+      denoExiting = Number(code ?? D.exitCode ?? 0);
+      return real.call(this, code);
+    };
+  }
+}
+
+/**
+ * The pending timers judged when the process ends before the runner's own
+ * judging moment (second read of unit 10, 3.2 and 3.3: a host end hook that
+ * calls process.exit(0) after the last scenario). Not while a scenario is
+ * running: that exit is the early exit (D18), and a timer its step set is not
+ * a test file that ended with work pending (3.6). DECIDED IN THE BUILD (unit
+ * 10): no turn is waited here, so a timer of 0 ms the last step set and that
+ * has not fired yet counts.
+ * @returns {boolean} true when a pending timer was judged now
+ */
+function judgeAtExit() {
+  return timerState.life.length === 0 && judgeTimers() !== null;
+}
+
+/**
+ * Build, record and raise a named refusal: the one way to do it. Throws a
+ * TypeError for a name not in REFUSAL_NAMES or one whose message is not built
+ * yet (nothing is recorded then).
+ * @param {string} name a key of REFUSAL_NAMES
+ * @param {Place | null} place null when the place could not be found
+ * @param {any} detail what the name's message builder reads
+ * @param {object | null} [owner] the step registry whose define raises it
+ * @returns {never}
+ */
+function refuse(name, place, detail, owner = null) {
+  const err = new Error(refusalText(name, place, detail));
+  refusalNames.set(err, name);
+  const entry = { err, shown: false, owner };
+  refusalsRaised.push(entry);
+  armRefusalGuards(entry);
+  carryToParent(err.message);
+  throw err;
+}
+
+// --- A refusal raised inside a worker thread (unit 10, item 9) ---------------
+//
+// A copy of the runner loaded inside a worker thread records and guards its
+// refusal there, but the worker's guards end only the worker: the parent run
+// stayed green with its manifest placed when the worker's code caught the
+// refusal (measured, Node 24.22, Bun 1.4.4, Deno 2.9.6, vitest 5.1.0). The
+// channel every runtime gives between threads without a listener on the
+// worker is BroadcastChannel: the worker's copy posts the refusal's text, the
+// copy on the main thread records it as a refusal of its own run (its guards,
+// refusedSince), without throwing. Measured: on Node and Bun the message
+// reaches the parent before the worker's 'exit' event.
+// DECIDED IN THE BUILD (unit 10): carried only to a copy on the main thread
+// (in a vitest pool of threads a test file is not on the main thread: there
+// two test files would hear each other's workers; a declared limit there),
+// and only while it listens (see listenForCarried): a refusal that lands
+// after the end of the test file is not seen, as other work left behind.
+const CARRY_CHANNEL = 'gherkin-node-test.refusal-in-worker';
+/** True in a worker thread of either kind (node:worker_threads; a browser-kind Worker on Deno and Bun). */
+const inWorkerThread = !isMainThread
+  || (typeof (/** @type {any} */ (globalThis).WorkerGlobalScope) === 'function'
+    && globalThis instanceof /** @type {any} */ (globalThis).WorkerGlobalScope);
+
+/** @param {string} text */
+function carryToParent(text) {
+  if (!inWorkerThread || typeof BroadcastChannel !== 'function') return;
+  const bc = new BroadcastChannel(CARRY_CHANNEL);
+  bc.postMessage(text);
+  bc.close();
+}
+
+/** @type {BroadcastChannel | null} */
+let carriedChannel = null;
+/**
+ * The main thread listens for refusals carried from its workers, from the
+ * first scenario's life on. Node and Bun: the channel is unref'd and never
+ * closed. Deno gives no unref (an open channel keeps the process alive), so
+ * there it is closed at the end of the file (closeCarried, in the end hook
+ * armTimerJudge registers).
+ */
+function listenForCarried() {
+  if (carriedChannel || inWorkerThread || typeof BroadcastChannel !== 'function') return;
+  if (/** @type {any} */ (globalThis).__vitest_worker__ && !isMainThread) return;
+  // Deno: only where the end hook that closes it is registered (a run of
+  // Deno's own runner); bindRunner with another runner is not carried to.
+  if (isDeno && !timerJudgeArmed) return;
+  const bc = new BroadcastChannel(CARRY_CHANNEL);
+  carriedChannel = bc;
+  bc.onmessage = (/** @type {MessageEvent} */ ev) => {
+    const text = String(ev.data);
+    const err = new Error(text);
+    refusalNames.set(err, (text.match(/error\[([a-z-]+)\]/) || [])[1] ?? 'carried');
+    const owners = scenarioOwners;
+    const owner = owners.length > 0 ? owners[owners.length - 1] : null;
+    // Second read of unit 10, 4.1: one that lands when no scenario is alive has
+    // no owner to ask, so it withholds the manifest of every call that is
+    // still to be placed (DECIDED IN THE BUILD: unit 10; the run is red).
+    const entry = { err, shown: false, owner, unowned: owner === null };
+    refusalsRaised.push(entry);
+    armRefusalGuards(entry);
+  };
+  /** @type {any} */ (bc).unref?.();
+}
+
+function closeCarried() {
+  if (isDeno && carriedChannel) { carriedChannel.close(); carriedChannel = null; }
+}
+
+// --- Refused characters (D15, D16, D65, D137, D150) ---------------------------
+
+// The refused characters, as data, once: each character's number and the name
+// the message prints for it. The set is a FIXED list of numbers, the same in
+// both runners; it does not follow later versions of Unicode, and the names
+// come from this table, never from the runtime. It is the numbers of D150 (its
+// text is the list) and the four of D16: U+2028, U+2029, U+FEFF and U+000D.
+// U+000D and U+FEFF are refused only where findRefusedCharacter says (a
+// carriage return not followed by a line feed; a byte-order mark anywhere but
+// first). The tab and the line feed are not on it (D15, D16); the variation
+// selectors U+FE00 to U+FE0F and U+E0100 to U+E01EF are not on it (D150).
+// DECIDED IN THE BUILD: the name of U+2065, which Unicode has not assigned,
+// is this build's own (see the hand-over, "Decided by me").
+/** @type {readonly (readonly [number, string])[]} */
+const REFUSED_CHARACTERS = Object.freeze([
+  [0x0000, 'NULL'], [0x0001, 'START OF HEADING'], [0x0002, 'START OF TEXT'], [0x0003, 'END OF TEXT'],
+  [0x0004, 'END OF TRANSMISSION'], [0x0005, 'ENQUIRY'], [0x0006, 'ACKNOWLEDGE'], [0x0007, 'ALERT'],
+  [0x0008, 'BACKSPACE'], [0x000B, 'LINE TABULATION'], [0x000C, 'FORM FEED'], [0x000D, 'CARRIAGE RETURN'],
+  [0x000E, 'SHIFT OUT'], [0x000F, 'SHIFT IN'], [0x0010, 'DATA LINK ESCAPE'], [0x0011, 'DEVICE CONTROL ONE'],
+  [0x0012, 'DEVICE CONTROL TWO'], [0x0013, 'DEVICE CONTROL THREE'], [0x0014, 'DEVICE CONTROL FOUR'],
+  [0x0015, 'NEGATIVE ACKNOWLEDGE'], [0x0016, 'SYNCHRONOUS IDLE'], [0x0017, 'END OF TRANSMISSION BLOCK'],
+  [0x0018, 'CANCEL'], [0x0019, 'END OF MEDIUM'], [0x001A, 'SUBSTITUTE'], [0x001B, 'ESCAPE'],
+  [0x001C, 'INFORMATION SEPARATOR FOUR'], [0x001D, 'INFORMATION SEPARATOR THREE'],
+  [0x001E, 'INFORMATION SEPARATOR TWO'], [0x001F, 'INFORMATION SEPARATOR ONE'], [0x007F, 'DELETE'],
+  [0x0080, 'PADDING CHARACTER'], [0x0081, 'HIGH OCTET PRESET'], [0x0082, 'BREAK PERMITTED HERE'],
+  [0x0083, 'NO BREAK HERE'], [0x0084, 'INDEX'], [0x0085, 'NEXT LINE'], [0x0086, 'START OF SELECTED AREA'],
+  [0x0087, 'END OF SELECTED AREA'], [0x0088, 'CHARACTER TABULATION SET'],
+  [0x0089, 'CHARACTER TABULATION WITH JUSTIFICATION'], [0x008A, 'LINE TABULATION SET'],
+  [0x008B, 'PARTIAL LINE FORWARD'], [0x008C, 'PARTIAL LINE BACKWARD'], [0x008D, 'REVERSE LINE FEED'],
+  [0x008E, 'SINGLE SHIFT TWO'], [0x008F, 'SINGLE SHIFT THREE'], [0x0090, 'DEVICE CONTROL STRING'],
+  [0x0091, 'PRIVATE USE ONE'], [0x0092, 'PRIVATE USE TWO'], [0x0093, 'SET TRANSMIT STATE'],
+  [0x0094, 'CANCEL CHARACTER'], [0x0095, 'MESSAGE WAITING'], [0x0096, 'START OF GUARDED AREA'],
+  [0x0097, 'END OF GUARDED AREA'], [0x0098, 'START OF STRING'],
+  [0x0099, 'SINGLE GRAPHIC CHARACTER INTRODUCER'], [0x009A, 'SINGLE CHARACTER INTRODUCER'],
+  [0x009B, 'CONTROL SEQUENCE INTRODUCER'], [0x009C, 'STRING TERMINATOR'], [0x009D, 'OPERATING SYSTEM COMMAND'],
+  [0x009E, 'PRIVACY MESSAGE'], [0x009F, 'APPLICATION PROGRAM COMMAND'], [0x00A0, 'NO-BREAK SPACE'],
+  [0x00AD, 'SOFT HYPHEN'], [0x034F, 'COMBINING GRAPHEME JOINER'], [0x061C, 'ARABIC LETTER MARK'],
+  [0x070F, 'SYRIAC ABBREVIATION MARK'], [0x115F, 'HANGUL CHOSEONG FILLER'],
+  [0x1160, 'HANGUL JUNGSEONG FILLER'], [0x1680, 'OGHAM SPACE MARK'], [0x17B4, 'KHMER VOWEL INHERENT AQ'],
+  [0x17B5, 'KHMER VOWEL INHERENT AA'], [0x180B, 'MONGOLIAN FREE VARIATION SELECTOR ONE'],
+  [0x180C, 'MONGOLIAN FREE VARIATION SELECTOR TWO'], [0x180D, 'MONGOLIAN FREE VARIATION SELECTOR THREE'],
+  [0x180E, 'MONGOLIAN VOWEL SEPARATOR'], [0x180F, 'MONGOLIAN FREE VARIATION SELECTOR FOUR'],
+  [0x2000, 'EN QUAD'], [0x2001, 'EM QUAD'], [0x2002, 'EN SPACE'], [0x2003, 'EM SPACE'],
+  [0x2004, 'THREE-PER-EM SPACE'], [0x2005, 'FOUR-PER-EM SPACE'], [0x2006, 'SIX-PER-EM SPACE'],
+  [0x2007, 'FIGURE SPACE'], [0x2008, 'PUNCTUATION SPACE'], [0x2009, 'THIN SPACE'], [0x200A, 'HAIR SPACE'],
+  [0x200B, 'ZERO WIDTH SPACE'], [0x200C, 'ZERO WIDTH NON-JOINER'], [0x200D, 'ZERO WIDTH JOINER'],
+  [0x200E, 'LEFT-TO-RIGHT MARK'], [0x200F, 'RIGHT-TO-LEFT MARK'], [0x2028, 'LINE SEPARATOR'],
+  [0x2029, 'PARAGRAPH SEPARATOR'], [0x202A, 'LEFT-TO-RIGHT EMBEDDING'], [0x202B, 'RIGHT-TO-LEFT EMBEDDING'],
+  [0x202C, 'POP DIRECTIONAL FORMATTING'], [0x202D, 'LEFT-TO-RIGHT OVERRIDE'],
+  [0x202E, 'RIGHT-TO-LEFT OVERRIDE'], [0x202F, 'NARROW NO-BREAK SPACE'], [0x205F, 'MEDIUM MATHEMATICAL SPACE'],
+  [0x2060, 'WORD JOINER'], [0x2061, 'FUNCTION APPLICATION'], [0x2062, 'INVISIBLE TIMES'],
+  [0x2063, 'INVISIBLE SEPARATOR'], [0x2064, 'INVISIBLE PLUS'], [0x2065, 'RESERVED INVISIBLE CODE POINT'],
+  [0x2066, 'LEFT-TO-RIGHT ISOLATE'], [0x2067, 'RIGHT-TO-LEFT ISOLATE'], [0x2068, 'FIRST STRONG ISOLATE'],
+  [0x2069, 'POP DIRECTIONAL ISOLATE'], [0x206A, 'INHIBIT SYMMETRIC SWAPPING'],
+  [0x206B, 'ACTIVATE SYMMETRIC SWAPPING'], [0x206C, 'INHIBIT ARABIC FORM SHAPING'],
+  [0x206D, 'ACTIVATE ARABIC FORM SHAPING'], [0x206E, 'NATIONAL DIGIT SHAPES'],
+  [0x206F, 'NOMINAL DIGIT SHAPES'], [0x2800, 'BRAILLE PATTERN BLANK'], [0x3000, 'IDEOGRAPHIC SPACE'],
+  [0x3164, 'HANGUL FILLER'], [0xFEFF, 'ZERO WIDTH NO-BREAK SPACE'], [0xFFA0, 'HALFWIDTH HANGUL FILLER'],
+  [0xFFF9, 'INTERLINEAR ANNOTATION ANCHOR'], [0xFFFA, 'INTERLINEAR ANNOTATION SEPARATOR'],
+  [0xFFFB, 'INTERLINEAR ANNOTATION TERMINATOR'], [0x1BCA0, 'SHORTHAND FORMAT LETTER OVERLAP'],
+  [0x1BCA1, 'SHORTHAND FORMAT CONTINUING OVERLAP'], [0x1BCA2, 'SHORTHAND FORMAT DOWN STEP'],
+  [0x1BCA3, 'SHORTHAND FORMAT UP STEP'], [0x1D173, 'MUSICAL SYMBOL BEGIN BEAM'],
+  [0x1D174, 'MUSICAL SYMBOL END BEAM'], [0x1D175, 'MUSICAL SYMBOL BEGIN TIE'],
+  [0x1D176, 'MUSICAL SYMBOL END TIE'], [0x1D177, 'MUSICAL SYMBOL BEGIN SLUR'],
+  [0x1D178, 'MUSICAL SYMBOL END SLUR'], [0x1D179, 'MUSICAL SYMBOL BEGIN PHRASE'],
+  [0x1D17A, 'MUSICAL SYMBOL END PHRASE'], [0xE0001, 'LANGUAGE TAG'], [0xE0020, 'TAG SPACE'],
+  [0xE0021, 'TAG EXCLAMATION MARK'], [0xE0022, 'TAG QUOTATION MARK'], [0xE0023, 'TAG NUMBER SIGN'],
+  [0xE0024, 'TAG DOLLAR SIGN'], [0xE0025, 'TAG PERCENT SIGN'], [0xE0026, 'TAG AMPERSAND'],
+  [0xE0027, 'TAG APOSTROPHE'], [0xE0028, 'TAG LEFT PARENTHESIS'], [0xE0029, 'TAG RIGHT PARENTHESIS'],
+  [0xE002A, 'TAG ASTERISK'], [0xE002B, 'TAG PLUS SIGN'], [0xE002C, 'TAG COMMA'], [0xE002D, 'TAG HYPHEN-MINUS'],
+  [0xE002E, 'TAG FULL STOP'], [0xE002F, 'TAG SOLIDUS'], [0xE0030, 'TAG DIGIT ZERO'],
+  [0xE0031, 'TAG DIGIT ONE'], [0xE0032, 'TAG DIGIT TWO'], [0xE0033, 'TAG DIGIT THREE'],
+  [0xE0034, 'TAG DIGIT FOUR'], [0xE0035, 'TAG DIGIT FIVE'], [0xE0036, 'TAG DIGIT SIX'],
+  [0xE0037, 'TAG DIGIT SEVEN'], [0xE0038, 'TAG DIGIT EIGHT'], [0xE0039, 'TAG DIGIT NINE'],
+  [0xE003A, 'TAG COLON'], [0xE003B, 'TAG SEMICOLON'], [0xE003C, 'TAG LESS-THAN SIGN'],
+  [0xE003D, 'TAG EQUALS SIGN'], [0xE003E, 'TAG GREATER-THAN SIGN'], [0xE003F, 'TAG QUESTION MARK'],
+  [0xE0040, 'TAG COMMERCIAL AT'], [0xE0041, 'TAG LATIN CAPITAL LETTER A'],
+  [0xE0042, 'TAG LATIN CAPITAL LETTER B'], [0xE0043, 'TAG LATIN CAPITAL LETTER C'],
+  [0xE0044, 'TAG LATIN CAPITAL LETTER D'], [0xE0045, 'TAG LATIN CAPITAL LETTER E'],
+  [0xE0046, 'TAG LATIN CAPITAL LETTER F'], [0xE0047, 'TAG LATIN CAPITAL LETTER G'],
+  [0xE0048, 'TAG LATIN CAPITAL LETTER H'], [0xE0049, 'TAG LATIN CAPITAL LETTER I'],
+  [0xE004A, 'TAG LATIN CAPITAL LETTER J'], [0xE004B, 'TAG LATIN CAPITAL LETTER K'],
+  [0xE004C, 'TAG LATIN CAPITAL LETTER L'], [0xE004D, 'TAG LATIN CAPITAL LETTER M'],
+  [0xE004E, 'TAG LATIN CAPITAL LETTER N'], [0xE004F, 'TAG LATIN CAPITAL LETTER O'],
+  [0xE0050, 'TAG LATIN CAPITAL LETTER P'], [0xE0051, 'TAG LATIN CAPITAL LETTER Q'],
+  [0xE0052, 'TAG LATIN CAPITAL LETTER R'], [0xE0053, 'TAG LATIN CAPITAL LETTER S'],
+  [0xE0054, 'TAG LATIN CAPITAL LETTER T'], [0xE0055, 'TAG LATIN CAPITAL LETTER U'],
+  [0xE0056, 'TAG LATIN CAPITAL LETTER V'], [0xE0057, 'TAG LATIN CAPITAL LETTER W'],
+  [0xE0058, 'TAG LATIN CAPITAL LETTER X'], [0xE0059, 'TAG LATIN CAPITAL LETTER Y'],
+  [0xE005A, 'TAG LATIN CAPITAL LETTER Z'], [0xE005B, 'TAG LEFT SQUARE BRACKET'],
+  [0xE005C, 'TAG REVERSE SOLIDUS'], [0xE005D, 'TAG RIGHT SQUARE BRACKET'], [0xE005E, 'TAG CIRCUMFLEX ACCENT'],
+  [0xE005F, 'TAG LOW LINE'], [0xE0060, 'TAG GRAVE ACCENT'], [0xE0061, 'TAG LATIN SMALL LETTER A'],
+  [0xE0062, 'TAG LATIN SMALL LETTER B'], [0xE0063, 'TAG LATIN SMALL LETTER C'],
+  [0xE0064, 'TAG LATIN SMALL LETTER D'], [0xE0065, 'TAG LATIN SMALL LETTER E'],
+  [0xE0066, 'TAG LATIN SMALL LETTER F'], [0xE0067, 'TAG LATIN SMALL LETTER G'],
+  [0xE0068, 'TAG LATIN SMALL LETTER H'], [0xE0069, 'TAG LATIN SMALL LETTER I'],
+  [0xE006A, 'TAG LATIN SMALL LETTER J'], [0xE006B, 'TAG LATIN SMALL LETTER K'],
+  [0xE006C, 'TAG LATIN SMALL LETTER L'], [0xE006D, 'TAG LATIN SMALL LETTER M'],
+  [0xE006E, 'TAG LATIN SMALL LETTER N'], [0xE006F, 'TAG LATIN SMALL LETTER O'],
+  [0xE0070, 'TAG LATIN SMALL LETTER P'], [0xE0071, 'TAG LATIN SMALL LETTER Q'],
+  [0xE0072, 'TAG LATIN SMALL LETTER R'], [0xE0073, 'TAG LATIN SMALL LETTER S'],
+  [0xE0074, 'TAG LATIN SMALL LETTER T'], [0xE0075, 'TAG LATIN SMALL LETTER U'],
+  [0xE0076, 'TAG LATIN SMALL LETTER V'], [0xE0077, 'TAG LATIN SMALL LETTER W'],
+  [0xE0078, 'TAG LATIN SMALL LETTER X'], [0xE0079, 'TAG LATIN SMALL LETTER Y'],
+  [0xE007A, 'TAG LATIN SMALL LETTER Z'], [0xE007B, 'TAG LEFT CURLY BRACKET'], [0xE007C, 'TAG VERTICAL LINE'],
+  [0xE007D, 'TAG RIGHT CURLY BRACKET'], [0xE007E, 'TAG TILDE'], [0xE007F, 'CANCEL TAG'],
+]);
+const REFUSED_NAME_OF = new Map(REFUSED_CHARACTERS);
+
+/** @param {number} code @returns {string} `U+XXXX NAME`, as the refusal prints it */
+function refusedCharacterText(code) {
+  return `U+${code.toString(16).toUpperCase().padStart(4, '0')} ${REFUSED_NAME_OF.get(code)}`;
+}
+
+/**
+ * The first refused character of a feature file's text, in file order, or
+ * null. A single byte-order mark as the very first character is skipped, but
+ * it still takes column 1 of line 1 (so a second mark is at column 2). Lines
+ * end at a line feed (a carriage return before one is part of the line break);
+ * the column is 1-based and counts Unicode code points, not UTF-16 units or
+ * bytes, so both runners report the same number.
+ * @param {string} text
+ * @returns {{ line: number, column: number, codePoint: number } | null}
+ */
+function findRefusedCharacter(text) {
+  let line = 1;
+  let column = 1;
+  let first = true;
+  const units = [...text];
+  for (let i = 0; i < units.length; i += 1) {
+    const code = /** @type {number} */ (units[i].codePointAt(0));
+    const skipped = first && code === 0xFEFF;
+    first = false;
+    if (code === 0x0A) { line += 1; column = 1; continue; }
+    if (!skipped && REFUSED_NAME_OF.has(code) && !(code === 0x0D && units[i + 1] === '\n')) {
+      return { line, column, codePoint: code };
+    }
+    column += 1;
+  }
+  return null;
+}
+
+// --- Feature files that are not UTF-8 (D149) ---------------------------------
+
+/**
+ * Where a byte string stops being well-formed UTF-8 (Unicode, Table 3-7: no
+ * over-long form, no surrogate half, nothing above U+10FFFF, no sequence cut
+ * short), or null. The scan is the runner's own, so every runtime decides
+ * alike; the text is never decoded with a replacement character.
+ * `offset` is the first byte of the sequence that is not well formed (for a
+ * sequence cut short, its first byte too) and `byte` its value; `line` counts
+ * the line feed bytes before it, from 1.
+ * @param {Uint8Array} bytes
+ * @returns {{ offset: number, byte: number, line: number } | null}
+ */
+function findInvalidUtf8(bytes) {
+  const n = bytes.length;
+  let i = 0;
+  /** @param {number} at */
+  const bad = (at) => {
+    let line = 1;
+    for (let k = 0; k < at; k += 1) if (bytes[k] === 0x0A) line += 1;
+    return { offset: at, byte: bytes[at], line };
+  };
+  while (i < n) {
+    const b = bytes[i];
+    if (b < 0x80) { i += 1; continue; }
+    // The range the second byte may take, and the count of bytes after it.
+    let lo = 0x80;
+    let hi = 0xBF;
+    let more;
+    if (b >= 0xC2 && b <= 0xDF) more = 1;
+    else if (b >= 0xE0 && b <= 0xEF) {
+      more = 2;
+      if (b === 0xE0) lo = 0xA0;
+      if (b === 0xED) hi = 0x9F;
+    } else if (b >= 0xF0 && b <= 0xF4) {
+      more = 3;
+      if (b === 0xF0) lo = 0x90;
+      if (b === 0xF4) hi = 0x8F;
+    } else return bad(i);
+    for (let k = 1; k <= more; k += 1) {
+      if (i + k >= n) return bad(i);
+      const c = bytes[i + k];
+      if (c < (k === 1 ? lo : 0x80) || c > (k === 1 ? hi : 0xBF)) return bad(i);
+    }
+    i += more + 1;
+  }
+  return null;
+}
+
+/**
+ * The text of a feature file's bytes, or the first bad byte. A byte-order mark
+ * is kept as U+FEFF, as the parser expects.
+ * @param {Uint8Array} bytes
+ * @returns {{ text: string } | { bad: { offset: number, byte: number, line: number } }}
+ */
+function decodeFeature(bytes) {
+  const bad = findInvalidUtf8(bytes);
+  if (bad) return { bad };
+  return { text: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8') };
+}
+
+/**
+ * Read a feature file for a runner door: its text, or a refusal through the
+ * frame (D149) naming the file and the line of the first bad byte. Every place
+ * that reads a feature file goes through here or through decodeFeature.
+ * @param {string} file @returns {string}
+ */
+function readFeatureText(file) {
+  const read = decodeFeature(fs.readFileSync(file));
+  if ('bad' in read) refuse('not-utf8', featurePlace(file, read.bad.line), { byte: read.bad.byte });
+  return read.text;
 }
 
 // --- Data tables --------------------------------------------------------------
@@ -357,6 +2030,20 @@ class DataTable {
  * @returns {ParsedFeature}
  */
 function parseFeature(text, filename = '<feature>') {
+  // D15, D16, D65, D137: before anything is read, so nothing from a file that
+  // holds a refused character is ever used. The raised error is the parser's
+  // own, under the rule name `invisible-character`; runFeatures delivers it
+  // through the refusal frame (see the catch there).
+  const found = findRefusedCharacter(text);
+  if (found) {
+    const message = REFUSAL_NAMES['invisible-character'].message?.(found) ?? '';
+    throw new GherkinSyntaxError(`${filename}:${found.line}: error[invisible-character]: ${message}`,
+      found.line, 'invisible-character', found);
+  }
+  // The one byte-order mark that is skipped. In JavaScript the trim() calls
+  // below would remove it anyway (String#trim strips U+FEFF); the strip is
+  // explicit because Rust's trim does not, and both runners must skip it.
+  if (text.startsWith('\uFEFF')) text = text.slice(1);
   const lines = text.split(/\r?\n/);
   let feature = '';
   let featureSeen = false;
@@ -379,6 +2066,8 @@ function parseFeature(text, filename = '<feature>') {
   let featureTags = [];
   /** @type {string[]} */
   let pendingTags = [];  // collected @tags awaiting a Feature:/Scenario:/Outline:
+  /** @type {TagLine[]} */
+  const tagLines = [];   // every tag token with the line it stands on, in file order
 
   /**
    * @param {number} line
@@ -508,6 +2197,17 @@ function parseFeature(text, filename = '<feature>') {
           fail(lineNo, `tag ${t} looks like ${t.toLowerCase()} but isn't exact — a near-miss tag is silently inert; use lowercase`);
         }
       }
+      // D141, D144 (part A2 row 13, the parser's three parts): a tag that is
+      // nearly a need tag is refused where it stands, before any declaration
+      // is known. Judged on every tag line, so a tag above a Feature, a
+      // Scenario, a Scenario Outline or an Examples line is read alike.
+      const near = nearMissNeedTag(tags);
+      if (near) {
+        const m = REFUSAL_NAMES['near-miss-need-tag'].message?.(near) ?? '';
+        throw new GherkinSyntaxError(`${filename}:${lineNo}: error[near-miss-need-tag]: ${m}`,
+          lineNo, 'near-miss-need-tag', undefined, near);
+      }
+      for (const t of tags) tagLines.push({ tag: t, line: lineNo });
       pendingTags.push(...tags);
       continue;
     }
@@ -623,14 +2323,14 @@ function parseFeature(text, filename = '<feature>') {
     }
     fail(featureLine, `Feature "${feature}" has no scenarios — the file enforces nothing and would read as passing${hint}`, 'no-scenarios');
   }
-  return { feature, featureLine, background, scenarios, outlines, narrative, file: filename };
+  return { feature, featureLine, background, scenarios, outlines, narrative, tagLines, file: filename };
 }
 
 // --- Linter -------------------------------------------------------------------
 
 /**
  * @typedef {'error' | 'warn'} LintSeverity
- * @typedef {{ rule: 'dialect' | 'no-scenarios' | 'no-then' | 'vague-then' | 'single-row-outline'
+ * @typedef {{ rule: 'dialect' | 'no-scenarios' | 'invisible-character' | 'near-miss-need-tag' | 'no-then' | 'vague-then' | 'single-row-outline'
  *                   | 'near-miss-keyword' | 'dropped-prose' | 'duplicate-title' | 'unused-column'
  *                   | 'strict-tag',
  *             severity: LintSeverity, line: number, message: string }} LintFinding
@@ -732,6 +2432,13 @@ const VAGUE_THEN = /\b(works|correctly|properly|as expected|handles|appropriate)
  *    a human scanning green output. Surfaced by the same parser refusal as
  *    `dialect` (and so also always alone), but under its own rule name: "add a
  *    scenario or delete the file" is a different remedy than "fix this line".
+ *  - `invisible-character` (error): a character from the fixed list of refused
+ *    characters (invisible, zero-width, direction-changing, tag, space
+ *    look-alike, line separator, a control character other than the tab and
+ *    the line feed, or a format character that is not shown: 236 numbers, one
+ *    fixed list; the variation selectors are not on it) anywhere in the
+ *    file. The text is the runner's refusal without its place and name, and
+ *    `line` is the line of the character. Alone, like `dialect`.
  *  - `no-then` (warn): a scenario whose own steps never resolve to Then — it
  *    runs code but asserts nothing. And/But/* inherit the preceding primary
  *    keyword (a Background is walked first, so a scenario continuing the
@@ -831,7 +2538,9 @@ function lintFeature(text, filename = '<feature>', opts = {}) {
     // The structured finding already carries .line; strip the parser's
     // file:line prefix so consumers composing "file:line: message" from the
     // finding don't print it twice.
-    const prefix = `${filename}:${e.line}: `;
+    // A named refusal also drops its `error[name]: ` (part A1): the finding's
+    // rule is the name, so the line prints it once.
+    const prefix = `${filename}:${e.line}: ${e.rule === 'invisible-character' || e.rule === 'near-miss-need-tag' ? `error[${e.rule}]: ` : ''}`;
     const message = e.message.startsWith(prefix) ? e.message.slice(prefix.length) : e.message;
     return [{ rule: e.rule, severity: 'error', line: e.line, message }];
   }
@@ -1038,12 +2747,149 @@ const STEP_LINT_NEGATION_FORMS = [
   /\?\..*\.not\.toBe\(\s*["'`]/,
 ];
 
-// Any parameter list carrying a rest parameter after the world, followed by
-// an arrow or a function body — define-call, function-form, and
-// wrapper-defined rest all sight (adversarial review 2026-08-25, finding 7;
-// spread-call false positives are structurally unlikely: a call's argument
-// list is not followed by `=>` or `{`).
+// The 0.12.0 sighting, kept as it was: a world named plainly, then an untyped
+// rest, followed by an arrow or a body. Define-call, function-form, and
+// wrapper-defined rest all sight, wherever they sit (adversarial review
+// 2026-08-25, finding 7; spread-call false positives are structurally
+// unlikely: a call's argument list is not followed by `=>` or `{`).
 const STEP_LINT_REST_FORM = /\(\s*[\w$]+\s*,[^()]*\.\.\.[^()]*\)\s*(?:=>|\{)/;
+
+// The widened sighting (2026-11-20, see docs/lint-admission.md) reads a rest
+// parameter in any spelling, typed, destructured, or world-less, but only
+// where it is a step callback or a step callback's type: a statement that
+// calls `.define(`, one that declares a function type taking a pattern and a
+// callback, `(re: RegExp, fn: (`, or a type alias of a function type,
+// `type Step = (`. A helper, a spy or a cast that takes a rest is not a step
+// callback and stays out. The scan balances each parenthesized group instead
+// of matching a shape. A spread in a call or an array is not a parameter
+// list: its group is not followed by `=>` or `{`, or the spread does not start
+// a parameter. One loud-direction misread remains: a ternary branch
+// `c ? f(spread) : g =>` reads as a return type. The type-alias context is
+// the feature's "wrapper type" spelling (D33); the brought-over scan missed it.
+// The wrapper type, `(pattern: RegExp[ | string], fn: (`: the pattern first, the
+// callback typed. Also the gate of a JSDoc `@type`, `@param` or `@returns` (D167).
+const STEP_LINT_WRAPPER_TYPE = /\(\s*\w+\s*:\s*RegExp(?:\s*\|\s*string)?\s*,\s*\w+\s*:\s*\(/;
+const STEP_LINT_DEFINE_CONTEXT = new RegExp(`\\.define\\(|${STEP_LINT_WRAPPER_TYPE.source}|\\btype\\s+\\w+\\s*(?:<[^=]*>)?\\s*=\\s*\\(`);
+const STEP_LINT_REST_TAIL = /^\s*(?::[^=;{}()]*?)?\s*(?:=>|\{)/;
+
+/**
+ * Whether the statement text holds a parameter list with a rest parameter.
+ * A text scan: find each `(`, balance to its `)`, split the inside at top-level
+ * commas, and ask whether any part starts with the rest marker.
+ * @param {string} code
+ * @returns {boolean}
+ */
+function stepHasRestParameter(code) {
+  const startsRest = (/** @type {string} */ part) => part.trimStart().startsWith('...');
+  for (let open = code.indexOf('('); open !== -1; open = code.indexOf('(', open + 1)) {
+    let depth = 0;
+    let quote = '';
+    let partStart = open + 1;
+    let hasRest = false;
+    let close = -1;
+    for (let i = open; i < code.length; i++) {
+      const c = code[i];
+      if (quote) {
+        if (c === '\\') i++;
+        else if (c === quote) quote = '';
+        continue;
+      }
+      if (c === "'" || c === '"' || c === '`') quote = c;
+      else if ('([{'.includes(c)) depth++;
+      else if (')]}'.includes(c)) {
+        depth--;
+        if (depth === 0) { close = i; break; }
+      } else if (c === ',' && depth === 1) {
+        // A comma inside a generic type (`Record<string, string>`) also splits here, so the
+        // part before it is read too: any part that starts a rest counts, not only the last.
+        if (startsRest(code.slice(partStart, i))) hasRest = true;
+        partStart = i + 1;
+      }
+    }
+    if (close === -1) continue;
+    if ((hasRest || startsRest(code.slice(partStart, close))) && STEP_LINT_REST_TAIL.test(code.slice(close + 1))) return true;
+  }
+  return false;
+}
+
+/**
+ * D167: the rest forms a JSDoc block declares for a step callback. The census
+ * of real projects holds a wrapper type in a `@returns` and a `@param`; the
+ * plain variants are read the same way:
+ *  - `@typedef {<function type with a rest>} Name` (the alias of a step callback
+ *    type, as `type X = (` is in TypeScript: any function type with a rest);
+ *  - `@callback Name`, with a `@param {...T} name` in the same block;
+ *  - `@type`, `@param` or `@returns` whose type is the wrapper type
+ *    `(pattern: RegExp[ | string], fn: (...) => ...)` and holds a rest.
+ * A bare function type in `@type`, `@param` or `@returns` is not read (it cannot
+ * be told from a helper, as in TypeScript); neither is a type that spans lines.
+ * Declared limit, named in the README. Text scan: a block starts at a line
+ * whose first characters are the JSDoc opener and ends at the first closer.
+ * The block is the sanctioning unit of what it declares: a reasoned
+ * `step-lint: allow rest-signature` line inside the block sanctions it, and
+ * only there (a typedef is often followed by a blank line, not by a statement).
+ * @param {string} text
+ * @returns {{ lines: number[], markers: { reason: string | null, line: number }[] }[]} per block that holds a sighting:
+ *   the tag lines sighted, and the `rest-signature` marker lines the block carries
+ */
+function stepLintJsdocRests(text) {
+  const lines = text.split('\n');
+  /** @type {{ lines: number[], markers: { reason: string | null, line: number }[] }[]} */
+  const blocks = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].trimStart().startsWith('/**')) continue;
+    let end = i;
+    while (end < lines.length - 1 && !lines[end].includes('*/')) end++;
+    /** @type {{ line: number, tag: string, type: string | null }[]} */
+    const tags = [];
+    /** @type {{ reason: string | null, line: number }[]} */
+    const markers = [];
+    for (let k = i; k <= end; k++) {
+      let body = lines[k];
+      if (k === i) body = body.slice(body.indexOf('/**') + 3);
+      const closer = body.indexOf('*/');
+      if (closer !== -1) body = body.slice(0, closer);
+      if (STEP_LINT_MARKER_USE.test(lines[k]) || (k === i && /^\s*\*?\s*step-lint:/.test(body))) {
+        const mm = STEP_LINT_MARKER.exec(body);
+        if (mm && mm[1] === 'rest-signature') markers.push({ reason: mm[2] ? mm[2].trim() : null, line: k + 1 });
+        continue;
+      }
+      const m = /^\s*\*?\s*@(\w+)\s*/.exec(body);
+      if (!m) continue;
+      let type = null;
+      const rest = body.slice(m[0].length);
+      if (rest.startsWith('{')) {
+        // Second read, 2.1: a quoted brace (a string-literal type) neither opens nor closes the type.
+        let depth = 0;
+        let quote = '';
+        for (let c = 0; c < rest.length; c++) {
+          const ch = rest[c];
+          if (quote !== '') { if (ch === quote) quote = ''; continue; }
+          if (ch === '\'' || ch === '"' || ch === '`') quote = ch;
+          else if (ch === '{') depth++;
+          else if (ch === '}' && --depth === 0) { type = rest.slice(1, c); break; }
+        }
+      }
+      tags.push({ line: k + 1, tag: m[1], type });
+    }
+    const isCallback = tags.some((t) => t.tag === 'callback');
+    const sighted = tags.filter((t) => {
+      if (t.type === null) return false;
+      if (t.tag === 'typedef') return stepHasRestParameter(t.type);
+      if (t.tag === 'type' || t.tag === 'param' || t.tag === 'returns' || t.tag === 'return') {
+        return (STEP_LINT_WRAPPER_TYPE.test(t.type) && stepHasRestParameter(t.type))
+          || (t.tag === 'param' && isCallback && t.type.trimStart().startsWith('...'));
+      }
+      return false;
+    }).map((t) => t.line);
+    // Second read, 3.1: a reasoned marker on the opener line is not a line the statement
+    // pass reads; a block that holds no rest form but carries one is reported stale here.
+    const opener = markers.find((mk) => mk.line === i + 1 && mk.reason !== null);
+    if (sighted.length > 0 || opener) blocks.push({ lines: sighted, markers });
+    i = end;
+  }
+  return blocks;
+}
 
 const STEP_LINT_MARKER = /step-lint:\s*allow\s+([a-z-]+)(?:\s*--\s*(\S.*))?/;
 
@@ -1203,6 +3049,24 @@ function stepLintStatements(text) {
 }
 
 /**
+ * @param {string} filename @param {number} line
+ * @param {boolean} [inBlock] the sighting is a JSDoc tag: its marker goes inside the block (D167)
+ */
+function restSignatureFinding(filename, line, inBlock = false) {
+  const where = inBlock
+    ? 'inside this JSDoc block, on a line that begins with ` * `: '
+    : '// ';
+  return {
+    rule: 'rest-signature', severity: /** @type {const} */ ('warn'), line,
+    message: `${filename}:${line}: rest-form step callback \u2014 the runner exempts it from the `
+      + 'args-consumption guard (Function.length lies for rest), so this signature no longer '
+      + 'declares what it consumes. Record the ruling'
+      + `${inBlock ? ' ' : ': '}${where}step-lint: allow rest-signature -- `
+      + '<why this step takes whatever arrives>',
+  };
+}
+
+/**
  * Lint step-definition source for hollow-binding text shapes. Same finding
  * shape as lintFeature — `{ rule, severity, line, message }[]`, sorted by
  * line, all warn-class. `config.rules` adds `{ pattern, reason }` pairs;
@@ -1222,6 +3086,34 @@ function lintStepDefinitionSource(text, filename = '<steps>', config = {}) {
     reason: r.reason,
   }));
   const { statements, orphans } = stepLintStatements(text);
+  // D167: the rest forms JSDoc blocks declare. A `rest-signature` marker line
+  // inside such a block is the block's own: it is taken from the orphans (a
+  // blank line after the block would otherwise make it stale).
+  // First review, F8: it stays on the statement below too (the grouping attaches
+  // a comment line to the next statement), so the rest-form code the block
+  // documents is one ruling with it; it is not stale where that code has none.
+  /** @type {Set<number>} */
+  const blockMarkerLines = new Set();
+  for (const block of stepLintJsdocRests(text)) {
+    if (block.lines.length === 0) {
+      for (const mk of block.markers) {
+        if (mk.reason === null || !text.split('\n')[mk.line - 1].trimStart().startsWith('/**')) continue;
+        findings.push({
+          rule: 'stale-marker', severity: 'warn', line: mk.line,
+          message: `${filename}:${mk.line}: marker names "rest-signature" but the rule does not fire in `
+            + 'this JSDoc block \u2014 the ruling has outlived its subject; delete the marker, or restore '
+            + 'what it sanctioned',
+        });
+      }
+      continue;
+    }
+    for (const mk of block.markers) blockMarkerLines.add(mk.line);
+    const own = new Set(block.markers.map((mk) => mk.line));
+    for (let o = orphans.length - 1; o >= 0; o--) if (own.has(orphans[o].line)) orphans.splice(o, 1);
+    if (!block.markers.some((mk) => mk.reason !== null)) {
+      for (const line of block.lines) findings.push(restSignatureFinding(filename, line, true));
+    }
+  }
   for (const m of orphans) {
     findings.push({
       rule: 'stale-marker', severity: 'warn', line: m.line,
@@ -1249,17 +3141,10 @@ function lintStepDefinitionSource(text, filename = '<steps>', config = {}) {
         });
       }
     }
-    if (STEP_LINT_REST_FORM.test(stmt.code)) {
+    if (STEP_LINT_REST_FORM.test(stmt.code)
+      || (STEP_LINT_DEFINE_CONTEXT.test(stmt.code) && stepHasRestParameter(stmt.code))) {
       fired.add('rest-signature');
-      if (!sanctioned('rest-signature')) {
-        findings.push({
-          rule: 'rest-signature', severity: 'warn', line: stmt.line,
-          message: `${filename}:${stmt.line}: rest-form step callback — the runner exempts it from the `
-            + 'args-consumption guard (Function.length lies for rest), so this signature no longer '
-            + 'declares what it consumes. Record the ruling: // step-lint: allow rest-signature -- '
-            + '<why this step takes whatever arrives>',
-        });
-      }
+      if (!sanctioned('rest-signature')) findings.push(restSignatureFinding(filename, stmt.line));
     }
     for (const c of custom) {
       if (!c.pattern.test(stmt.code)) continue;
@@ -1272,7 +3157,7 @@ function lintStepDefinitionSource(text, filename = '<steps>', config = {}) {
       });
     }
     for (const m of stmt.markers) {
-      if (m.reason !== null && !fired.has(m.rule)) {
+      if (m.reason !== null && !fired.has(m.rule) && !blockMarkerLines.has(m.line)) {
         findings.push({
           rule: 'stale-marker', severity: 'warn', line: m.line,
           message: `${filename}:${m.line}: marker names "${m.rule}" but the rule does not fire on `
@@ -1288,23 +3173,100 @@ function lintStepDefinitionSource(text, filename = '<steps>', config = {}) {
 // --- Step registry ----------------------------------------------------------
 
 /**
+ * Freezes a registry the way a lookup does, for the runner's own matching that
+ * does not go through `find` (the ambiguity check, the consumption pass, the
+ * registration of a feature). Set by StepRegistry's static block. A registry
+ * that is not a StepRegistry (a duck-typed one) is left alone: it has its own
+ * rules, and the runner reads it only through `find` and `steps`.
+ * @type {(registry: unknown) => void}
+ */
+let freezeByLookup = () => {};
+
+/**
  * @template [W=Record<string, any>] the world this registry's steps share —
  *   see StepFn for what `W` does and does not prove
  */
 class StepRegistry {
-  constructor() {
-    /** @type {{ re: RegExp, fn: StepFn<W> }[]} */
-    this.steps = [];
-  }
+  /** @type {{ re: RegExp, fn: StepFn<W> }[]} */
+  #list = [];
 
   /**
+   * D13, D14: set by the registry's first lookup (see `lookedUp`), by whoever
+   * makes it. A later `define` is refused, so the set the runner checked is the
+   * set that runs.
+   */
+  #frozen = false;
+
+  /** The one way another part of the runner freezes a registry: it has begun matching. */
+  static #freeze(/** @type {StepRegistry<any>} */ registry) { if (#frozen in registry) registry.#frozen = true; }
+  // `#frozen in`, not `instanceof`: a forwarding Proxy or an object that only
+  // inherits the prototype passes instanceof but has no slot of its own (a
+  // Proxy ran in 0.12.1 and must not crash here); its target freezes by its own find.
+  static { freezeByLookup = (registry) => { if (registry instanceof StepRegistry) StepRegistry.#freeze(registry); }; }
+
+  /** @type {readonly { readonly re: RegExp, readonly fn: StepFn<W> }[] | null} */
+  #view = null;
+
+  /**
+   * The definitions, in the order they were made: a frozen snapshot of frozen
+   * entries. A definition enters only through `define`, which checks it (D4, D5,
+   * D8): pushing to this array, replacing it or changing an entry throws a
+   * TypeError (decided in the build, second read).
+   * @returns {readonly { readonly re: RegExp, readonly fn: StepFn<W> }[]}
+   */
+  get steps() { return this.#view ??= Object.freeze([...this.#list]); }
+
+  /**
+   * A pattern not written in the whole-sentence form (`error[whole-sentence]`,
+   * D5) or carrying the global (g) or sticky (y) flag (`error[stateful-flag]`,
+   * D8) is refused here, binding nothing; the first is checked first. Then a
+   * handler whose parameters cannot be read (`error[unreadable-handler]`, D11).
+   * Before all of them: a registry that has been looked up in is closed
+   * (`error[late-definition]`, D14), whatever is defined (decided in the build,
+   * unit 4: the set is closed, so nothing about the definition is worth saying).
    * @param {RegExp | string} pattern RegExp (capture groups become step args) or exact string
    * @param {StepFn<W>} fn
    * @returns {this}
    */
   define(pattern, fn) {
-    const re = pattern instanceof RegExp ? pattern : new RegExp(`^${escapeRegExp(pattern)}$`);
-    this.steps.push({ re, fn });
+    if (this.#frozen) refuse('late-definition', callerPlace(), { pattern, parts: regexpParts(pattern) }, this);
+    // D8: the global and sticky flags change what a match gives the step;
+    // refused when defined, binding nothing. The check sees any regular
+    // expression, whatever realm made it (instanceof would not); what happens
+    // to other values is unchanged from 0.12.1.
+    const parts = regexpParts(pattern);
+    /** @type {RegExp} */
+    let re;
+    if (parts) {
+      // D5 before D8: a pattern with both faults meets the whole-sentence refusal,
+      // whose shown form already leaves the stateful flags out; the flag refusal's
+      // shown fix is then a pattern in the whole-sentence form too.
+      if (wholeSentenceFaults(parts).length) refuse('whole-sentence', callerPlace(), { pattern, parts }, this);
+      if (/[gy]/.test(parts.flags)) refuse('stateful-flag', callerPlace(), { pattern, parts }, this);
+      // The registry matches with a plain built-in regular expression made from
+      // the source and flags the check read: nothing of the user's object (an
+      // own exec, a Proxy trap, a subclass) is consulted after the check.
+      re = new RegExp(parts.source, parts.flags);
+    } else if (pattern instanceof RegExp) {
+      // Looks like a regular expression and cannot be read as one (a Proxy with
+      // no trap for its source, or a getter that throws): never accepted. A plain
+      // TypeError, as 0.12.1 raised at the first match, now at definition.
+      // D166: a named refusal (`unreadable-pattern`), no longer a bare TypeError.
+      refuse('unreadable-pattern', callerPlace(), {}, this);
+    } else {
+      re = new RegExp(`^${escapeRegExp(/** @type {string} */ (pattern))}$`);
+    }
+    // D11: a handler whose parameters cannot be read is refused here, binding
+    // nothing, after the pattern's own checks: the guard could not check that
+    // it takes what its sentence produces. A value that is not a function is
+    // left as 0.12.1 left it: calling it fails when the step runs (decided in
+    // the build, unit 3).
+    if (typeof fn === 'function') {
+      const sig = analyzeSignature(fn);
+      if ('unreadable' in sig) refuse('unreadable-handler', callerPlace(), { pattern, parts, kind: sig.unreadable }, this);
+    }
+    this.#list.push(Object.freeze({ re, fn }));
+    this.#view = null;
     return this;
   }
 
@@ -1313,7 +3275,8 @@ class StepRegistry {
    * @returns {{ fn: StepFn<W>, args: string[], re: RegExp } | null}
    */
   find(text) {
-    for (const s of this.steps) {
+    this.#frozen = true;
+    for (const s of this.#list) {
       const m = text.match(s.re);
       if (m) return { fn: s.fn, args: m.slice(1), re: s.re };
     }
@@ -1325,123 +3288,381 @@ class StepRegistry {
 //
 // The ratified convention (2026-08-24, gh#4 item (a)): a step callback
 // declares exactly what its sentence produces — the world, then one plain
-// positional parameter per capture and per data table. Rest-form is the
-// sanctioned "I take whatever" (exempt here, sighted by the companion lint);
-// a non-capturing group is the sanctioned "varies but unconsumed"; defaults
+// positional parameter per capture and per data table. Rest-form stays legal
+// for wrapper code (exempt here, sighted by the companion lint, and never
+// offered as a fix: D34); a non-capturing group is the sanctioned "varies but
+// unconsumed"; defaults
 // have no place in a step signature. The check runs at INVOKE time — tables
 // are appended only then, and `Function.length` lies for rest-style callbacks
 // — which also means its reach follows execution: a body that never runs
 // (@skip, an execution filter, an unbound todo) is never checked.
 
-/** @type {WeakMap<Function, { rest: boolean, dflt: string | null, declared: number } | null>} */
+/** @typedef {{ rest: boolean, dflt: string | null, dfltAt: number, declared: number }} Signature `dfltAt`: the place of the first defaulted parameter, 0 being the world, -1 none */
+/** @typedef {{ unreadable: string }} Unreadable what a handler whose parameters cannot be read is, as the refusal names it */
+
+/** @type {WeakMap<Function, Signature | Unreadable>} */
 const signatureCache = new WeakMap();
 
 /**
- * Parse a step callback's parameter list from its source. Returns null when
- * the source is unreadable (native/bound functions) — the guard fails open
- * there rather than guessing. `declared` counts step parameters (world
+ * The real source text of a function (D12), read through the intrinsic
+ * captured when this module loads. `String(fn)`, `${fn}` and `fn.toString()`
+ * go through properties a function carries of its own (`toString`,
+ * `Symbol.toPrimitive`) or that later code can replace on the prototype; this
+ * reads past both, on Node, Bun and Deno alike. Code that runs before the
+ * runner is loaded can still replace the intrinsic itself: deliberate
+ * deception, against which 0.13.0 adds nothing (D64).
+ * @type {(fn: Function) => string}
+ */
+const realSourceOf = Function.prototype.call.bind(Function.prototype.toString);
+
+/**
+ * The form the language prints for a function that has no source of its own:
+ * a bound function, a Proxy, a built-in (NativeFunction in the specification).
+ * No function with a source of its own prints it, since `[native code]` is no
+ * statement, so this tells what a function IS; a plain function whose comment
+ * or string mentions the text does not match (D10): a function's source ends
+ * with the closing brace of its body, and a body is never `[native code]`.
+ * What stands before the body is not read: Bun prints the name of a bound
+ * function's target there (`plain`, `ProxyObject`, even `f(w, n)` for a method
+ * whose key holds a parenthesis; second read, unit 3).
+ */
+const NATIVE_FORM = /^function\b[\s\S]*\{\s*\[native code\]\s*\}$/;
+
+/**
+ * What a function with no source of its own is, for the refusal (D11). Only a
+ * label: the decision is NATIVE_FORM. A bound function is told by the name the
+ * language gives it (`bound <target>`), read as an own data property only.
+ * @param {Function} fn @returns {string}
+ */
+function unreadableKind(fn) {
+  if (util.types.isProxy(fn)) return 'a Proxy';
+  const name = Object.getOwnPropertyDescriptor(fn, 'name')?.value;
+  return typeof name === 'string' && name.startsWith('bound ') ? 'a bound function' : 'a native function';
+}
+
+/**
+ * Words after which a `/` begins a regular-expression literal, not a division.
+ */
+const REGEX_AFTER_WORD = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void',
+  'throw', 'case', 'do', 'else', 'yield', 'await']);
+
+/**
+ * Whether a `/` after the character at `j` would begin a regular-expression
+ * literal, given `before`, the answer before it: unchanged by white space;
+ * after a word, true only for the keywords above; after a closing bracket,
+ * false (a division); after any other punctuator, true. A literal or a group
+ * a scanner passes whole is an operand, after which the answer is false.
+ * A word after a `.` is a property, so a division; a `.` after a digit ends a
+ * number, so a division; `++` and `--` after an operand are postfix, so a
+ * division. Known gaps (limits, unit 3): a statement such as `if (x) /re/` or
+ * `{} /re/` reads as a division, and `of`, `await` and `yield` read as
+ * keywords where they are names; telling these apart takes a parser, and none
+ * is met in a parameter list outside a function body inside a default.
+ * @param {string} src @param {number} j @param {boolean} before @returns {boolean}
+ */
+function regexAfter(src, j, before) {
+  const c = src[j];
+  if (/\s/.test(c)) return before;
+  if (/[\w$\u0080-\uffff]/.test(c)) {
+    let s = j;
+    while (s > 0 && /[\w$\u0080-\uffff]/.test(src[s - 1]) && !/\s/.test(src[s - 1])) s--;
+    let p = s - 1;
+    while (p >= 0 && /\s/.test(src[p])) p--;
+    if (src[p] === '.') return false;
+    return REGEX_AFTER_WORD.has(src.slice(s, j + 1));
+  }
+  if (c === '.') return !/\d/.test(src[j - 1] ?? '');
+  if ((c === '+' || c === '-') && src[j - 1] === c) {
+    let p = j - 2;
+    while (p >= 0 && /\s/.test(src[p])) p--;
+    return !(p >= 0 && /[\w$)\]]/.test(src[p]));
+  }
+  return !')]}'.includes(c);
+}
+
+/** @param {string} src @param {number} i @returns {boolean} */
+function isComment(src, i) {
+  return (src[i] === '/' && (src[i + 1] === '*' || src[i + 1] === '/')) || isHtmlComment(src, i);
+}
+
+/**
+ * The four line terminators of the language end a line comment, not only LF.
+ */
+const LINE_END = /[\n\r\u2028\u2029]/g;
+
+/** @param {string} src @param {number} i @returns {number} the index just past the line comment at `i` */
+function pastLineComment(src, i) {
+  LINE_END.lastIndex = i;
+  const m = LINE_END.exec(src);
+  return m ? m.index + 1 : src.length;
+}
+
+/**
+ * An HTML-like comment (Annex B, legal in scripts and in `eval`, never in a
+ * module, where the text cannot occur outside a literal): `<!--` anywhere, or
+ * `-->` with only white space before it on its line.
+ * @param {string} src @param {number} i @returns {boolean}
+ */
+function isHtmlComment(src, i) {
+  if (src.startsWith('<!--', i)) return true;
+  if (!src.startsWith('-->', i)) return false;
+  let p = i - 1;
+  while (p >= 0 && /[^\S\n\r\u2028\u2029]/.test(src[p])) p--;
+  return p >= 0 && /[\n\r\u2028\u2029]/.test(src[p]);
+}
+
+/**
+ * The index just past the comment, string, template literal or (when `regex`
+ * says one may begin here) regular-expression literal that begins at `i`; `i`
+ * when none begins there; -1 when it does not end.
+ * @param {string} src @param {number} i @param {boolean} regex @returns {number}
+ */
+function pastLiteral(src, i, regex) {
+  const c = src[i];
+  if (c === '/' && src[i + 1] === '*') {
+    const e = src.indexOf('*/', i + 2);
+    return e === -1 ? -1 : e + 2;
+  }
+  if ((c === '/' && src[i + 1] === '/') || ((c === '<' || c === '-') && isHtmlComment(src, i))) {
+    return pastLineComment(src, i);
+  }
+  if (c === '/' && regex) {
+    let inClass = false;
+    for (let j = i + 1; j < src.length; j++) {
+      const d = src[j];
+      if (d === '\n' || d === '\r' || d === '\u2028' || d === '\u2029') return -1;
+      if (d === '\\') j++;
+      else if (d === '[') inClass = true;
+      else if (d === ']') inClass = false;
+      else if (d === '/' && !inClass) {
+        let e = j + 1;
+        while (e < src.length && /[\w$]/.test(src[e])) e++;
+        return e;
+      }
+    }
+    return -1;
+  }
+  if (c !== "'" && c !== '"' && c !== '`') return i;
+  for (let j = i + 1; j < src.length; j++) {
+    if (src[j] === '\\') j++;
+    else if (src[j] === c) return j + 1;
+    else if (c === '`' && src[j] === '$' && src[j + 1] === '{') {
+      const e = pastGroup(src, j + 1);
+      if (e === -1) return -1;
+      j = e - 1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * The index just past the bracket that closes the one at `i`, skipping
+ * comments, strings, template literals and regular-expression literals; -1
+ * when it does not close.
+ * @param {string} src @param {number} i @returns {number}
+ */
+function pastGroup(src, i) {
+  let depth = 0;
+  let regex = true;
+  for (let j = i; j < src.length;) {
+    const k = pastLiteral(src, j, regex);
+    if (k === -1) return -1;
+    if (k !== j) { if (!isComment(src, j)) regex = false; j = k; continue; }
+    if ('([{'.includes(src[j])) depth++;
+    else if (')]}'.includes(src[j]) && --depth === 0) return j + 1;
+    regex = regexAfter(src, j, regex);
+    j++;
+  }
+  return -1;
+}
+
+/**
+ * A parameter list's text split at its top-level commas, each parameter
+ * trimmed, comments outside brackets dropped; null when it does not scan.
+ * @param {string} text @returns {string[] | null}
+ */
+function parameterPieces(text) {
+  /** @type {string[]} */
+  const pieces = [];
+  let cur = '';
+  let regex = true;
+  for (let j = 0; j < text.length;) {
+    const k = pastLiteral(text, j, regex);
+    if (k === -1) return null;
+    if (k !== j) {
+      if (isComment(text, j)) cur += ' ';
+      else { cur += text.slice(j, k); regex = false; }
+      j = k;
+      continue;
+    }
+    if ('([{'.includes(text[j])) {
+      const e = pastGroup(text, j);
+      if (e === -1) return null;
+      cur += text.slice(j, e);
+      j = e;
+      regex = false;
+      continue;
+    }
+    if (text[j] === ',') { pieces.push(cur.trim()); cur = ''; } else cur += text[j];
+    regex = regexAfter(text, j, regex);
+    j++;
+  }
+  if (cur.trim()) pieces.push(cur.trim());
+  return pieces;
+}
+
+/**
+ * The parameters of a function, from its real source, or null when no
+ * parameter list can be found. The head before the list is scanned past
+ * comments, a string key and a computed key (`'I add (\\d+)'(w, n) {}` is a
+ * method whose list follows its key); a bare arrow (`w => …`, `async w => …`)
+ * has its one parameter before the arrow.
+ * @param {string} src @returns {string[] | null}
+ */
+function parameterTexts(src) {
+  let head = '';
+  for (let i = 0; i < src.length;) {
+    // No regular-expression literal stands in the head outside a computed key.
+    const k = pastLiteral(src, i, false);
+    if (k === -1) return null;
+    if (k !== i) { if (!isComment(src, i)) head += src.slice(i, k); i = k; continue; }
+    const c = src[i];
+    if (c === '(' || c === '[') {
+      const e = pastGroup(src, i);
+      if (e === -1) return null;
+      if (c === '(') return parameterPieces(src.slice(i + 1, e - 1));
+      head += src.slice(i, e);
+      i = e;
+      continue;
+    }
+    if (c === '=' && src[i + 1] === '>') {
+      const name = head.trim().replace(/^async\s+/, '');
+      return name ? [name] : null;
+    }
+    if (c === '\\' && src[i + 1] === 'u' && src[i + 2] === '{') {
+      // A braced unicode escape in a name (`f\u{61}`) is part of the head.
+      const e = src.indexOf('}', i);
+      if (e === -1) return null;
+      head += src.slice(i, e + 1);
+      i = e + 1;
+      continue;
+    }
+    if (c === '{') return null;
+    head += c;
+    i++;
+  }
+  return null;
+}
+
+/**
+ * The name before a parameter's top-level `=` (its default), or null.
+ * @param {string} piece @returns {string | null}
+ */
+function defaultedName(piece) {
+  for (let j = 0; j < piece.length;) {
+    // A parameter's binding holds no regular-expression literal before its `=`.
+    const k = pastLiteral(piece, j, false);
+    if (k !== j) { j = k === -1 ? piece.length : k; continue; }
+    if ('([{'.includes(piece[j])) {
+      const e = pastGroup(piece, j);
+      j = e === -1 ? piece.length : e;
+      continue;
+    }
+    if (piece[j] === '=') return piece.slice(0, j).trim();
+    j++;
+  }
+  return null;
+}
+
+/**
+ * Read a step handler's parameter list from its real source (D12). A handler
+ * whose parameters cannot be read is `{ unreadable }`, naming what it is
+ * (D11): a function with no source of its own (NATIVE_FORM), a class (which
+ * a step cannot call), or a source in which no parameter list is found;
+ * `define` refuses it. Otherwise `declared` counts step parameters (world
  * excluded); `dflt` is the first defaulted parameter's name, because a
  * default makes `Function.length` stop counting: an honest signature would
  * read as under-consuming, and on a zero-capture step the default hides
  * entirely — which is why defaults are refused on sight, not counted.
  * @param {Function} fn
- * @returns {{ rest: boolean, dflt: string | null, declared: number } | null}
+ * @returns {Signature | Unreadable}
  */
 function analyzeSignature(fn) {
-  if (signatureCache.has(fn)) return signatureCache.get(fn) ?? null;
-  const src = String(fn);
-  /** @type {{ rest: boolean, dflt: string | null, declared: number } | null} */
-  let result = null;
-  if (!src.includes('[native code]')) {
-    /** @type {string[] | null} */
-    let params = null;
-    const paren = src.indexOf('(');
-    const arrow = src.indexOf('=>');
-    if (arrow !== -1 && (paren === -1 || arrow < paren)) {
-      // Bare-identifier arrow: `w => …` — one parameter, no default, no rest.
-      const name = src.slice(0, arrow).replace(/^async\s+/, '').trim();
-      params = name ? [name] : [];
-    } else if (paren !== -1) {
-      let depth = 0;
-      let end = -1;
-      for (let i = paren; i < src.length; i++) {
-        const c = src[i];
-        if (c === '(') depth++;
-        else if (c === ')') { depth--; if (depth === 0) { end = i; break; } }
-        // Unterminated comments cannot appear in a syntactically valid
-        // function, but the scan must be total anyway: a failed skip ends
-        // the scan (end stays -1 → fail open) instead of cycling.
-        else if (c === '/' && src[i + 1] === '*') {
-          const close = src.indexOf('*/', i);
-          if (close === -1) break;
-          i = close + 1;
-        } else if (c === '/' && src[i + 1] === '/') {
-          const nl = src.indexOf('\n', i);
-          if (nl === -1) break;
-          i = nl;
-        } else if (c === "'" || c === '"' || c === '`') {
-          const q = c;
-          for (i++; i < src.length && src[i] !== q; i++) if (src[i] === '\\') i++;
-        }
-      }
-      if (end !== -1) {
-        const span = src.slice(paren + 1, end)
-          .replace(/\/\*[\s\S]*?\*\//g, '')
-          .replace(/\/\/[^\n]*/g, '');
-        params = [];
-        let cur = '';
-        let d = 0;
-        for (const ch of span) {
-          if ('([{'.includes(ch)) d++;
-          else if (')]}'.includes(ch)) d--;
-          if (ch === ',' && d === 0) { params.push(cur.trim()); cur = ''; continue; }
-          cur += ch;
-        }
-        if (cur.trim()) params.push(cur.trim());
-      }
-    }
-    if (params) {
-      let rest = false;
-      /** @type {string | null} */
-      let dflt = null;
-      for (const p of params) {
-        if (p.startsWith('...')) { rest = true; continue; }
-        let d = 0;
-        for (let i = 0; i < p.length; i++) {
-          const c = p[i];
-          if ('([{'.includes(c)) d++;
-          else if (')]}'.includes(c)) d--;
-          else if (c === '=' && d === 0 && p[i + 1] !== '>' && p[i + 1] !== '='
-            && p[i - 1] !== '=' && p[i - 1] !== '!' && p[i - 1] !== '<' && p[i - 1] !== '>') {
-            if (!dflt) dflt = p.slice(0, i).trim();
-            break;
-          }
-        }
-      }
-      result = { rest, dflt, declared: Math.max(0, params.length - 1) };
-    }
-  }
+  const cached = signatureCache.get(fn);
+  if (cached) return cached;
+  const src = realSourceOf(fn);
+  const result = NATIVE_FORM.test(src) ? { unreadable: unreadableKind(fn) } : signatureOfSource(src);
   signatureCache.set(fn, result);
   return result;
 }
 
 /**
+ * The signature read from a function's source that is not the native form.
+ * The `!params` branch is a guard: the scanner knows comments, strings,
+ * template literals and regular-expression literals, so no source the engine
+ * prints for a plain function is known to reach it; a source that did would be
+ * refused, never let through (D11; fix round after the first review, unit 3).
+ * @param {string} src @returns {Signature | Unreadable}
+ */
+function signatureOfSource(src) {
+  // A class is not one of D11's three kinds; its source can be read, but a
+  // step cannot call it and its source holds no parameter list of a function
+  // (decided in the build, unit 3: refused, named as a class).
+  if (/^class\b/.test(src)) return { unreadable: 'a class' };
+  const params = parameterTexts(src);
+  if (!params) return { unreadable: 'a function whose source cannot be read' };
+  let rest = false;
+  /** @type {string | null} */
+  let dflt = null;
+  let dfltAt = -1;
+  for (const [at, p] of params.entries()) {
+    if (p.startsWith('...')) { rest = true; continue; }
+    if (dflt === null) {
+      dflt = defaultedName(p);
+      if (dflt !== null) dfltAt = at;
+    }
+  }
+  return { rest, dflt, dfltAt, declared: Math.max(0, params.length - 1) };
+}
+
+/**
  * The refusal message for one invocation, or null. `produced` is what this
- * invocation carries (captures, plus its data table as one argument).
+ * invocation carries (captures, plus its data table as one argument). A
+ * refusal offers only fixes that resolve the mismatch (D34): take the value
+ * plainly, or make that part of the pattern produce no value. The rest form
+ * stays exempt and legal for wrapper code, and is never offered as a fix.
  * @param {Step} step
  * @param {{ fn: Function, re: RegExp }} found
  * @param {number} produced
+ * @param {object | null} [owner] the registry the step was found in (the refusal's owner)
  * @returns {string | null}
  */
-function consumptionError(step, found, produced) {
+function consumptionError(step, found, produced, owner = null) {
+  // Not a function: calling it fails when the step runs, as in 0.12.1.
+  if (typeof found.fn !== 'function') return null;
   const sig = analyzeSignature(found.fn);
-  if (!sig) return null; // unreadable source — fail open, never guess
-  if (sig.dflt) {
-    return `step "${step.text}": definition ${found.re} defaults parameter "${sig.dflt}" — a step `
-      + 'argument always arrives, so a default only hides drift (and Function.length stops counting '
-      + 'at it); declare the parameter plainly, or take rest (w, ...args)';
+  if ('unreadable' in sig) {
+    // `define` refused this handler; it arrives here only from a registry
+    // whose lookup was replaced. Never let through (D11); no place can be
+    // found for a definition the registry did not make.
+    refuse('unreadable-handler', null, { pattern: found.re, parts: { source: found.re.source, flags: found.re.flags }, kind: sig.unreadable }, owner);
   }
-  if (sig.rest) return null; // the sanctioned "I take whatever" — lint-sighted, not refused
+  const noValue = 'make that part of the pattern produce no value with a non-capturing group (?:…)';
+  if (sig.dflt) {
+    const head = `step "${step.text}": definition ${found.re} defaults parameter "${sig.dflt}"`;
+    // Each fix offered must resolve the mismatch it names (D34; second read,
+    // unit 3): the world arrives from the runner, and no part of the pattern
+    // produces it, a data table, or a value the sentence does not carry.
+    if (sig.dfltAt === 0) return `${head} — the world always arrives, so a default only hides drift; take it plainly, declaring "${sig.dflt}" with no default`;
+    if (sig.dfltAt > produced) {
+      return `${head}, but the sentence produces ${produced} argument(s), so no value reaches it and a default only hides that; `
+        + 'remove the parameter, or capture in the pattern what it should receive';
+    }
+    const dropFix = step.table && sig.dfltAt === produced ? '' : `, or ${noValue} and drop the parameter`;
+    return `${head} — a step argument always arrives, so a default only hides drift (and Function.length stops counting `
+      + `at it); take the value plainly, declaring "${sig.dflt}" with no default${dropFix}`;
+  }
+  if (sig.rest) return null; // legal for wrapper code — lint-sighted, not refused, never offered (D34)
   if (produced === sig.declared) return null;
   if (produced > sig.declared) {
     // The table is appended last, so an under-consuming table step always
@@ -1450,9 +3671,16 @@ function consumptionError(step, found, produced) {
       ? (produced - sig.declared === 1 ? ' — its data table would be silently dropped'
         : ' — including its data table, silently dropped')
       : '';
+    // The data table is produced by no part of the pattern: where only it is
+    // left over, the one fix is to take it; where a capture is left over too,
+    // dropping captures resolves it only if a parameter is left to take the
+    // table (decided in the build and the triage, unit 3).
+    const plain = 'take the value plainly, one parameter per value the sentence produces';
+    const fix = step.table && produced - sig.declared === 1 ? 'take the value plainly: the data table as the last parameter'
+      : step.table && sig.declared === 0 ? plain
+        : `${plain}, or ${noValue}`;
     return `step "${step.text}" produced ${produced} argument(s) but definition ${found.re} declares `
-      + `${sig.declared} parameter(s) after the world${table}; consume what the sentence `
-      + 'parameterizes, make the unconsumed group(s) non-capturing (?:…), or declare rest (w, ...args)';
+      + `${sig.declared} parameter(s) after the world${table}; ${fix}`;
   }
   return `step "${step.text}" produced ${produced} argument(s) but definition ${found.re} declares `
     + `${sig.declared} parameter(s) after the world — the extra parameter(s) would be undefined on `
@@ -1505,6 +3733,7 @@ function buildSnippet(text) {
  * @returns {Error | null}
  */
 function ambiguityError(steps, registry) {
+  freezeByLookup(registry); // D14: matching has started
   for (const step of steps) {
     const matches = registry.steps.filter((s) => step.text.match(s.re));
     if (matches.length > 1) {
@@ -1584,7 +3813,7 @@ async function runSteps(steps, registry, world, onFailure) {
       // The args-consumption guard, per invocation: what this step produced
       // against what the signature declares (see consumptionError). Checked
       // before the body runs — a refused binding must not half-execute.
-      const refusal = consumptionError(step, found, args.length);
+      const refusal = consumptionError(step, found, args.length, registry);
       if (refusal) throw new Error(refusal);
       await found.fn(w, ...args);
       failedStep = null;
@@ -1656,8 +3885,27 @@ function resolveRoles(steps) {
  * @param {FilterProbe | null} [probe] scenario-body tally for the filter
  *   guard; supplied by runFeatures. Counts bound scenario bodies (@todo
  *   included) registered and invoked, and unbound placeholders invoked.
+ * @param {{ declared: Map<string, any>, lines: string[] } | null} [needCtx] internal: the declarations of the runFeatures call that
+ *   made this call, which has judged this feature's need tags; a direct call has none
  */
-function runFeature(parsed, registry, register = registerTest, recorder = null, probe = null) {
+function runFeature(parsed, registry, register = registerTest, recorder = null, probe = null, needCtx = null) {
+  // A3: runFeature takes no needs, so a need tag reaching it is undeclared. A
+  // call made by runFeatures has judged its features' tags at load, against
+  // the declarations of its own `needs` (needCtx).
+  if (!needCtx) {
+    try {
+      judgeNeedTags(parsed, new Map(), path.relative(process.cwd(), path.dirname(path.resolve(parsed.file))).split(path.sep).join('/') || '.');
+    } catch (e) {
+      if (e instanceof Error && refusalNames.has(e)) refusedAtLoad(e, register);
+      throw e;
+    }
+  }
+  freezeByLookup(registry); // D14: registering a feature's tests is the first lookup, even of a feature with no scenario
+  // D18: only a scenario run by the runtime's own runner is watched (see bindRunner).
+  const watch = ownRunners.has(register);
+  if (watch) installExitJudge(); // before any user code that registers its own exit listener later
+  if (watch) armTimerJudge(); // unit 10: the moment of judging pending timers
+  else if (endOfFileHooks.has(register)) armTimerJudge(endOfFileHooks.get(register)); // unit 10: the vitest entry
   /** @param {() => Promise<void>} fn */
   const counted = (fn) => {
     if (!probe) return fn;
@@ -1665,10 +3913,15 @@ function runFeature(parsed, registry, register = registerTest, recorder = null, 
     return async () => { probe.invoked += 1; probe.onInvoke?.(); await fn(); };
   };
   const base = featureBase(parsed.file);
+  // D134: these additive rejections are checks of the call, counted by the
+  // recorder like runFeatures' own, so that a filter that skips one is not a
+  // full run (second read, claim 2).
+  /** @param {() => any} fn @param {string} title */
+  const asCheck = (fn, title) => (recorder ? recorder.check(fn, title) : fn);
   if (parsed.scenarios.some((sc) => sc.tags.includes('@only'))) {
     const msg = `${parsed.file}: @only is not supported; run one scenario with `
       + '`node --test --test-name-pattern <re>` / `bun test -t <re>` / `deno test --filter <text>`';
-    register(`${base} :: @only is not supported`, {}, () => { throw new Error(msg); });
+    register(`${base} :: @only is not supported`, {}, asCheck(() => { throw new Error(msg); }, `${base} :: @only is not supported`));
   }
   // Duplicate titles are rejected the same way as @only, and for the same
   // reason: the @only rejection prescribes focusing one scenario by title
@@ -1679,11 +3932,11 @@ function runFeature(parsed, registry, register = registerTest, recorder = null, 
   const dupes = duplicateTitles(parsed);
   if (dupes.length) {
     const list = dupes.map((d) => `"${d.title}" (lines ${d.firstLine} and ${d.line})`).join('; ');
-    register(`${base} :: scenario titles must be unique`, {}, () => {
+    register(`${base} :: scenario titles must be unique`, {}, asCheck(() => {
       throw new Error(
         `${parsed.file}: duplicate scenario title(s): ${list} — the title is how one scenario is `
         + 'focused (--test-name-pattern / -t / --filter) and how failures are reported; rename the copies apart');
-    });
+    }, `${base} :: scenario titles must be unique`));
   }
   // Third rejection, same additive shape: a definition no scenario consumes
   // is dead code in the step layer — the wip ratchet's dual (wip catches
@@ -1708,12 +3961,12 @@ function runFeature(parsed, registry, register = registerTest, recorder = null, 
   const unused = registry.steps.filter((d) => !consumed.has(d));
   if (unused.length) {
     const list = unused.map((d) => String(d.re)).join('; ');
-    register(`${base} :: every definition has a consumer`, {}, () => {
+    register(`${base} :: every definition has a consumer`, {}, asCheck(() => {
       throw new Error(
         `${parsed.file}: unused step definition(s) registered by the "${base}" definer: ${list} — `
         + 'matched by no scenario step; delete the definition, or restore the scenario meant to '
         + 'consume it (a spec-first consumer can be held in the wip register while the code catches up)');
-    });
+    }, `${base} :: every definition has a consumer`));
   }
   for (const sc of parsed.scenarios) {
     const steps = [...parsed.background, ...sc.steps];
@@ -1727,9 +3980,12 @@ function runFeature(parsed, registry, register = registerTest, recorder = null, 
       // even FAILS a todo that passes. A throwing todo gates nothing on
       // either runner and keeps the reason visible wherever bodies run.
       recorder?.static(parsed.file, sc.name, 'unbound');
-      if (probe) probe.held += 1;
+      // D32: a placeholder the debt register does not list is a scenario with
+      // no step code, not a held one; the guard's message tells them apart.
+      const unregistered = !!probe?.inRegister && !probe.inRegister(parsed, sc);
+      if (probe) { probe.held += 1; if (unregistered) { probe.unregistered += 1; probe.unregisteredTitles.push(title); } }
       register(title, { todo: reason }, () => {
-        if (probe) probe.heldInvoked += 1;
+        if (probe) { probe.heldInvoked += 1; if (unregistered) probe.unregisteredInvoked += 1; }
         throw new Error(reason);
       });
       continue;
@@ -1743,11 +3999,30 @@ function runFeature(parsed, registry, register = registerTest, recorder = null, 
     const amb = ambiguityError(steps, registry);
     if (amb) {
       // A refusal is a check, not a runnable scenario body: never counted.
-      const refuse = async () => { throw amb; };
-      register(title, {}, recorder ? recorder.wrap(parsed.file, sc.name, refuse, undefined, title) : refuse);
+      // The test carries the scenario's own title: it is a scenario that failed (D18).
+      const refuse = async () => { if (watch) exitWatch.failed ??= title; throw amb; };
+      register(title, {}, recorder ? recorder.wrap(parsed.file, sc.name, refuse, undefined, title, sc.line) : refuse);
       continue;
     }
     const tags = new Set(sc.tags);
+    // Unit 12 (D37, D38, D41, D49, D51): a scenario that names a need this host
+    // lacks is not run, whatever other tag it carries. It is judged AFTER the
+    // binding checks above, so its sentences must still have step code (D38),
+    // and its step code is already counted as used (the consumption pass).
+    // The manifest row is recorded at registration, like @skip's: the status
+    // comes from the tag and the declaration, never from a run.
+    const lacking = needCtx ? needsLacking(sc.tags, needCtx.declared) : [];
+    if (lacking.length > 0) {
+      recorder?.static(parsed.file, sc.name, 'unmet');
+      if (probe) { probe.unmet.push({ needs: lacking.map((d) => d.name) }); }
+      const names = lacking.map((d) => d.name);
+      const line = `gherkin-node-test: ${parsed.file}:${sc.line}: unmet: ${JSON.stringify(title)} was not run on this host. `
+        + lacking.map((d) => `It needs ${d.name}: ${d.explanation}${/[.!?]$/.test(d.explanation) ? '' : '.'}`).join(' ');
+      needCtx?.lines.push(line);
+      // The skip reason is the need's name (D37): node:test prints it beside the skip.
+      register(title, { skip: `unmet: ${names.join(', ')}` }, () => {});
+      continue;
+    }
     // The one information line a failure gets, printed just before the
     // runtime sees the failure (see runSteps): which step failed and in what
     // role. The failure itself is untouched.
@@ -1759,7 +4034,30 @@ function runFeature(parsed, registry, register = registerTest, recorder = null, 
         ? `${head} step \`${failed.keyword} ${failed.text}\` (line ${failed.line}) failed; role: ${roles.get(failed) ?? 'unresolved'}`
         : `${head} cleanup failed`);
     };
-    const body = async () => { await runSteps(steps, registry, /** @type {any} */ ({}), report); };
+    // D18: the marker of the running scenario, for the exit judge. A scenario
+    // that fails is noted unless it is declared debt (@todo), where a failure
+    // is expected; the inversion notes its own (see `inverted`).
+    const noteFailed = () => { if (watch) exitWatch.failed ??= title; };
+    // Unit 10: the scenario's life (its steps and its cleanups) for the record of timers.
+    const lived = () => inScenarioLife(title, () => runSteps(steps, registry, /** @type {any} */ ({}), report), registry);
+    const watched = async (/** @type {boolean} */ debt) => {
+      if (!watch) { await lived(); return; }
+      exitWatch.running.push(title);
+      try {
+        await lived();
+      } catch (e) {
+        if (!debt) noteFailed();
+        throw e;
+      } finally {
+        exitWatch.running.splice(exitWatch.running.lastIndexOf(title), 1);
+      }
+    };
+    const body = () => watched(false);
+    // A scenario whose test fails outside its steps (the manifest cannot be placed after
+    // the body passed) has failed too (second read, 2.1).
+    const noting = (/** @type {() => Promise<void>} */ fn) => (watch ? async () => {
+      try { await fn(); } catch (e) { noteFailed(); throw e; }
+    } : fn);
     // @todo is inverted (xfail), and registered as a PLAIN test so the
     // inversion is the verdict on every runtime — the runtimes' own todo
     // modes disagree about whether todo bodies even run (node always, bun
@@ -1772,12 +4070,17 @@ function runFeature(parsed, registry, register = registerTest, recorder = null, 
     if (tags.has('@todo')) {
       const inverted = async () => {
         try {
-          await body();
+          await watched(true);
         } catch (e) {
+          // A runner refusal (a late definition made by the step) is a binding
+          // defect, not the declared debt: it must not be printed as expected nor
+          // recorded as todo, as ambiguity above is not (second read, 2.2).
+          if (e instanceof Error && refusalNames.has(e)) { noteFailed(); throw e; }
           const first = String(/** @type {any} */ (e)?.message ?? e).split('\n')[0];
           console.error(`@todo "${title}" fails as declared — gating nothing until it passes: ${first}`);
           return;
         }
+        noteFailed();
         throw new Error(
           `${parsed.file}: @todo scenario "${sc.name}" now passes — the tag is stale; remove @todo so the scenario gates the run`);
       };
@@ -1785,9 +4088,9 @@ function runFeature(parsed, registry, register = registerTest, recorder = null, 
       // the row is deterministic — 'todo' while the debt still fails, and
       // 'failed' when the tag is stale, so a red run's account explains
       // itself (see wrap's mapping doc).
-      register(title, {}, counted(recorder
-        ? recorder.wrap(parsed.file, sc.name, inverted, { ok: 'todo', err: 'failed' }, title)
-        : inverted));
+      register(title, {}, noting(counted(recorder
+        ? recorder.wrap(parsed.file, sc.name, inverted, { ok: 'todo', err: 'failed' }, title, sc.line)
+        : inverted)));
       continue;
     }
     if (tags.has('@skip')) {
@@ -1795,14 +4098,35 @@ function runFeature(parsed, registry, register = registerTest, recorder = null, 
       // nowhere, so 'skipped' is recorded at registration — see
       // createManifestWriter's determinism rules.
       recorder?.static(parsed.file, sc.name, 'skipped');
+      if (probe) probe.skippedByTag += 1;
       register(title, { skip: true }, body);
       continue;
     }
     if (recorder) {
-      register(title, {}, counted(recorder.wrap(parsed.file, sc.name, body, undefined, title)));
+      register(title, {}, noting(counted(recorder.wrap(parsed.file, sc.name, body, undefined, title, sc.line))));
       continue;
     }
     register(title, {}, counted(body));
+  }
+}
+
+/**
+ * parseFeature for a runner door: a refused character is raised through the
+ * refusal frame (named place, recorded, guards armed); every other parser
+ * error propagates as before.
+ * @param {string} text @param {string} file @returns {ParsedFeature}
+ */
+function parseFeatureOrRefuse(text, file) {
+  try {
+    return parseFeature(text, file);
+  } catch (e) {
+    if (e instanceof GherkinSyntaxError && e.rule === 'invisible-character') {
+      refuse('invisible-character', featurePlace(file, e.line), { column: e.column, codePoint: e.codePoint });
+    }
+    if (e instanceof GherkinSyntaxError && e.rule === 'near-miss-need-tag') {
+      refuse('near-miss-need-tag', featurePlace(file, e.line), e.near);
+    }
+    throw e;
   }
 }
 
@@ -1814,12 +4138,320 @@ function runFeature(parsed, registry, register = registerTest, recorder = null, 
  *   bindRunner, defaults to the runtime's native runner
  */
 function runFeatureFile(file, registry, register = registerTest) {
-  runFeature(parseFeature(fs.readFileSync(file, 'utf8'), file), registry, register);
+  // A runner door used while a test file loads: a refused character goes
+  // through the frame, so it is on record and the run is red whatever the
+  // user's code does with the error (D148). parseFeature itself records
+  // nothing: a lint tool or a reader of old revisions must not turn red.
+  /** @type {ParsedFeature} */
+  let parsed;
+  try {
+    parsed = parseFeatureOrRefuse(readFeatureText(file), file);
+  } catch (e) {
+    // Delivered as in runFeatures (D148): the runner's own failing test, so
+    // a runtime that swallows the error or a caller that catches it still
+    // shows the refusal; then raised on.
+    if (e instanceof Error && refusalNames.has(e)) refusedAtLoad(e, register);
+    throw e;
+  }
+  runFeature(parsed, registry, register);
+}
+
+// --- Host needs (unit 12) -----------------------------------------------------
+//
+// A scenario that cannot run on some hosts carries `@needs:<name>`; the project
+// declares each need once for each feature directory with `need(name,
+// explanation, check)` and passes the declarations as the option `needs`
+// (D35, D146). Stage one (this block): the declaration, the tag, and every
+// refusal that needs no run.
+
+/** The name of a need, and so of its tag (D140). */
+const NEED_NAME = /^[a-z][a-z0-9-]*$/;
+/** A need tag: the fixed opening and a valid name (D140). */
+const NEED_TAG = /^@needs:([a-z][a-z0-9-]*)$/;
+/**
+ * The runtime brand of a declaration. `Symbol.for`, so that two copies of the
+ * package in one process accept each other's declarations (B3 question 2).
+ */
+const NEED_BRAND = Symbol.for('gherkin-node-test.need');
+const NEED_REGISTRY_KEY = Symbol.for('gherkin-node-test.need-registry');
+const NEED_TURN_KEY = Symbol.for('gherkin-node-test.need-turn');
+
+/**
+ * A declaration made by need(). Opaque to a caller: pass it in `needs`, read nothing from it.
+ * @typedef {{ readonly name: string, readonly explanation: string, readonly check: () => boolean,
+ *   readonly answer: boolean, readonly place: Place | null, readonly via: NeedVia | null }} NeedDeclaration
+ */
+/** @typedef {{ declared: Place, from: Place }} NeedVia where a declaration was made through a helper (D119) */
+
+/** A value as a refusal shows it: one line, no more than 60 characters. @param {any} v */
+function shown(v) {
+  let t;
+  try { t = typeof v === 'string' ? JSON.stringify(v) : util.inspect(v, { depth: 0, breakLength: Infinity }); } catch { t = Object.prototype.toString.call(v); }
+  t = oneLine(t);
+  return t.length > 60 ? `${t.slice(0, 57)}...` : t;
+}
+
+/** The words that name both lines of a declaration made through a helper. @param {NeedVia | null | undefined} via */
+function needSite(via) {
+  return via ? ` (declared at ${placeText(via.declared)}, called from ${placeText(via.from)})` : '';
+}
+
+/**
+ * Which words of a tag line make it nearly a need tag (part A2 row 13, the
+ * parser's three parts; D141, D144), or null. A tag line starts with `@`, so
+ * only a word inside such a line can be a word with no `@`.
+ *  1. a tag beginning `@need` or `@needs`, in any letter case, and one of
+ *     `:` `=` `(` `/` `.`, that is not `@needs:<valid name>`; and a bare
+ *     `@need` or `@needs`;
+ *  2. a word that does not begin with `@` on a line that holds a need tag;
+ *  3. a word that begins `need:` or `needs:` (DECIDED IN THE BUILD: in
+ *     lowercase only, as the rule is worded; for review).
+ * The first of the words in the order they stand on the line.
+ * @param {string[]} tokens @returns {{ tag?: string, word?: string } | null}
+ */
+function nearMissNeedTag(tokens) {
+  const holdsNeedTag = tokens.some((t) => NEED_TAG.test(t));
+  for (const t of tokens) {
+    if (!t.startsWith('@')) {
+      if (holdsNeedTag || /^needs?:/.test(t)) return { word: t };
+      continue;
+    }
+    if (/^@needs?$/i.test(t) || (/^@needs?[:=(/.]/i.test(t) && !NEED_TAG.test(t))) return { tag: t };
+  }
+  return null;
+}
+
+/** The current turn of the event loop, as an object that is replaced once it has passed (see need()). */
+function loadTurn() {
+  // On `globalThis` like the registry: two copies of the package in one load are in one turn (second read, F3.1).
+  const g = /** @type {any} */ (globalThis);
+  const holder = g[NEED_TURN_KEY] ??= { current: /** @type {object | null} */ (null) };
+  if (holder.current === null) {
+    const t = {};
+    holder.current = t;
+    queueMicrotask(() => { if (holder.current === t) holder.current = null; });
+  }
+  return holder.current;
+}
+
+/**
+ * Every declaration of this process, by need name (B3 questions 1 and 2): on
+ * `globalThis` under a `Symbol.for` key, so that two copies of the package
+ * share it. Measured and chosen in unit 12 (see its hand-over): an entry holds
+ * the explanation, the source of the check and the FILE of the declaring
+ * call. A second declaration of the name is
+ *  - the same declaration when the explanation and the check's source are the
+ *    same, whatever the line (a moved line under watch mode, a shared factory
+ *    called twice, a module loaded twice, a loop at one call site);
+ *  - a declaration from a LATER load of the same file replaces the entry (a
+ *    watch-mode re-run of an edited file), whatever its text or answer;
+ *  - `duplicate-need` otherwise when the text, the check's source or its answer differs.
+ * A key by place alone, as first tried, refused every moved line.
+ * @type {Map<string, { explanation: string, source: string, answer: boolean, file: string | null, place: Place | null, turn: object }>}
+ */
+const needRegistry = (() => {
+  const g = /** @type {any} */ (globalThis);
+  return g[NEED_REGISTRY_KEY] ??= new Map();
+})();
+
+/**
+ * The frames of the stack after this module's own, as `{ name, file, line }`:
+ * `name` is the function name V8-style frames carry, or '' when the frame has none.
+ * @returns {{ name: string, file: string, line: number }[]}
+ */
+function userFrames() {
+  /** @type {{ name: string, file: string, line: number }[]} */
+  const out = [];
+  for (const frame of (new Error().stack || '').split('\n')) {
+    const t = frame.trim();
+    if (!t.startsWith('at ')) continue;
+    let loc = t.slice(3);
+    let name = '';
+    const open = loc.indexOf('(');
+    if (open !== -1 && loc.endsWith(')')) { name = loc.slice(0, open).trim(); loc = loc.slice(open + 1, -1); }
+    else if (loc.startsWith('async ')) loc = loc.slice(6); // a caller frame written without parentheses (second read, F2.1)
+    const m = loc.match(/^(.+):(\d+):\d+$/);
+    if (!m) continue;
+    if (SELF_FILES.includes(m[1]) || sameFile(m[1], __filename)) continue;
+    out.push({ name, file: m[1], line: Number(m[2]) });
+  }
+  return out;
+}
+
+/** @param {{ file: string, line: number }} frame @returns {Place | null} as callerPlace reads a frame */
+function placeOfFrame(frame) {
+  if (frame.file.startsWith('file://')) {
+    if (isBun) return null;
+    try { return { file: url.fileURLToPath(frame.file), line: frame.line }; } catch { return null; }
+  }
+  return path.isAbsolute(frame.file) ? { file: frame.file, line: frame.line } : null;
+}
+
+/** Names a runtime gives the top level of a module: not a helper (D119). */
+const MODULE_LEVEL_FRAME = /^(?:(?:Object|Module)\.)?<anonymous>$|^module code$|^eval$|^async |^<instance_members_initializer>$|^<static_initializer>$/;
+
+/**
+ * Where need() was called: the place of the call and, when the call sits in a
+ * named helper, the line that called the helper (D119, A3).
+ * @returns {{ place: Place | null, via: NeedVia | null }}
+ */
+function needSiteOfCall() {
+  const frames = userFrames();
+  const first = frames[0];
+  if (!first) return { place: null, via: null };
+  const place = placeOfFrame(first);
+  if (!place || !first.name || MODULE_LEVEL_FRAME.test(first.name)) return { place, via: null };
+  // A frame inside node_modules is a library's (vitest's describe, a runner's loader), not the helper's caller (second read, F2.3).
+  const next = frames.slice(1).filter((f) => !/[\\/]node_modules[\\/]/.test(f.file)).map(placeOfFrame).find((p) => p !== null) ?? null;
+  return { place, via: next ? { declared: place, from: next } : null };
+}
+
+/**
+ * `need(name, explanation, check)`: one declaration of what a scenario needs of
+ * a host (D35, D42, D50, D146). Judged at once, where it stands: the name, the
+ * explanation (a sentence of two or more words), the check (run here, once,
+ * and its answer kept: it must be `true` or `false`, and a promise is not an
+ * answer), and the registry. The place of a refusal is the line that calls
+ * need(); through a named helper the message also names the line that called
+ * the helper. The declaration is passed to `runFeatures` in `needs`.
+ * @param {string} name `^[a-z][a-z0-9-]*$`
+ * @param {string} explanation a sentence of two or more words, printed beside each scenario the host cannot run
+ * @param {() => boolean} check answers whether this host has the need
+ * @returns {NeedDeclaration}
+ */
+function need(name, explanation, check) {
+  const { place, via } = needSiteOfCall();
+  if (typeof name !== 'string' || !NEED_NAME.test(name)) refuse('invalid-need-name', place, { name, via });
+  if (explanation !== undefined && typeof explanation !== 'string') {
+    refuse('malformed-needs', place, { what: 'explanation', name, via });
+  }
+  const words = (explanation ?? '').split(/\s+/).filter((w) => w !== '');
+  if (words.length < 2) refuse('unexplained-need', place, { name, word: words[0] ?? null, via });
+  if (typeof check !== 'function') refuse('malformed-needs', place, { what: 'no-check', name, via });
+  /** @type {any} */
+  let answer;
+  try {
+    answer = check();
+  } catch (e) {
+    /** @type {string} */
+    let text;
+    try { text = e instanceof Error ? `${e.name}: ${e.message}` : String(e); } catch { text = 'a value that cannot be written as text'; }
+    refuse('undecided-need', place, { name, raised: oneLine(text), via });
+  }
+  if (answer !== true && answer !== false) {
+    // A promise is not an answer; its own failure is not a second report.
+    const thenable = answer !== null && (typeof answer === 'object' || typeof answer === 'function') && typeof answer.then === 'function';
+    if (thenable) { try { answer.then(undefined, () => {}); } catch { /* not a real promise */ } }
+    refuse('undecided-need', place, { name, answered: thenable ? 'a promise' : shown(answer), via });
+  }
+  const source = realSourceOf(check);
+  const prior = needRegistry.get(name);
+  // The file that declares: the caller of a helper when there is one (second read, F3.2: two test files that
+  // share one helper are two files, not one).
+  const file = via ? via.from.file : place ? place.file : null;
+  // D146, D50 (review of unit 12, F1): a need has one declaration in a process. A second
+  // declaration is the same one only when its explanation, its check's source AND its
+  // answer agree (a factory, a loop, a module loaded twice). Different text or a different
+  // answer is refused, in one file as in two. DECIDED IN THE FIX ROUND: the one exemption is
+  // a declaration from a LATER load of the same file (vitest without isolation, a watch-mode
+  // re-run: an edited module declares its need anew), told from a second call in one load by
+  // the turn of the event loop: the first load's calls all happen before it yields.
+  const turn = loadTurn();
+  if (prior && (prior.explanation !== explanation || prior.source !== source || prior.answer !== answer)
+    && !(prior.file !== null && prior.file === file && prior.turn !== turn)) {
+    refuse('duplicate-need', place, { name, first: prior.place, via });
+  }
+  needRegistry.set(name, { explanation, source, answer, file, place, turn });
+  return Object.freeze({ [NEED_BRAND]: true, name, explanation, check, answer, place, via });
+}
+
+/**
+ * The options `needs` and `everyNeedMet` of one runFeatures call, judged at
+ * load: the declarations by name, the same need twice in one list refused,
+ * and a wrong value refused rather than taken for "no needs" (A3, A4). Stage
+ * one reads `everyNeedMet` and does nothing more with it.
+ * @param {any} opts @param {Place | null} where the line that called runFeatures
+ * @returns {Map<string, any>}
+ */
+function readNeedOptions(opts, where) {
+  /** @type {Map<string, any>} */
+  const declared = new Map();
+  if (opts.everyNeedMet !== undefined && opts.everyNeedMet !== true) {
+    refuse('malformed-needs', where, { what: 'every', got: opts.everyNeedMet });
+  }
+  if (opts.needs === undefined) return declared;
+  if (!Array.isArray(opts.needs)) refuse('malformed-needs', where, { what: 'needs', got: opts.needs });
+  for (const d of opts.needs) {
+    const ok = d !== null && typeof d === 'object' && d[NEED_BRAND] === true && typeof d.name === 'string'
+      && typeof d.explanation === 'string' && typeof d.check === 'function';
+    if (!ok) refuse('malformed-needs', where, { what: 'needs', got: d });
+    const first = declared.get(d.name);
+    if (first) refuse('duplicate-need', d.place, { name: d.name, first: first.place, via: d.via });
+    declared.set(d.name, d);
+  }
+  return declared;
+}
+
+/**
+ * The names of the needs the tags of these parsed features carry.
+ * @param {{ parsed: any }[]} features @returns {Set<string>}
+ */
+function usedNeedNames(features) {
+  return new Set(features.flatMap((f) => (f.parsed.tagLines ?? f.parsed.scenarios.flatMap((/** @type {any} */ sc) => sc.tags.map((/** @type {string} */ tag) => ({ tag }))))
+    .map((/** @type {{ tag: string }} */ t) => NEED_TAG.exec(t.tag)?.[1])).filter((n) => typeof n === 'string'));
+}
+
+/**
+ * The declarations, in tag order and each once, that a scenario's tags name and
+ * whose check answered no on this host (D49: every lacking need is named).
+ * @param {string[]} tags @param {Map<string, any>} declared
+ * @returns {NeedDeclaration[]}
+ */
+function needsLacking(tags, declared) {
+  /** @type {NeedDeclaration[]} */
+  const out = [];
+  for (const tag of tags) {
+    const m = NEED_TAG.exec(tag);
+    const d = m && declared.get(m[1]);
+    if (d && d.answer === false && !out.includes(d)) out.push(d);
+  }
+  return out;
+}
+
+/**
+ * The need tags of a parsed feature against the declarations known to the call
+ * (A3): a tag naming a need that is not declared is `undeclared-need`, and a
+ * tag that is nearly the tag of a DECLARED need is `near-miss-need-tag` (the
+ * parser's parts 4 and 5, which need the declarations): `@need-<n>` or
+ * `@needs-<n>`, and `@<word>:<n>` with a word other than `needs`. DECIDED IN
+ * THE BUILD: the prefix of part 4 is matched in lowercase only, as part A2
+ * words it (for review). Judged on every tag, in file order; the first fault
+ * is the refusal (D61). A parsed feature a caller built by hand has no
+ * `tagLines`: the tags of its scenarios are read, at the scenario's line.
+ * @param {ParsedFeature} parsed @param {Map<string, any>} declared @param {string} dir
+ */
+function judgeNeedTags(parsed, declared, dir) {
+  const lines = parsed.tagLines
+    ?? parsed.scenarios.flatMap((sc) => sc.tags.map((tag) => ({ tag, line: sc.line })));
+  const seen = new Set();
+  for (const { tag, line } of lines) {
+    const key = `${line}\u0000${tag}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    let m;
+    if (((m = /^@needs?-(.+)$/.exec(tag)) && declared.has(m[1]))
+      || ((m = /^@([^:]+):(.+)$/.exec(tag)) && m[1] !== 'needs' && declared.has(m[2]))) {
+      refuse('near-miss-need-tag', featurePlace(parsed.file, line), { tag });
+    }
+    if ((m = NEED_TAG.exec(tag)) && !declared.has(m[1])) {
+      refuse('undeclared-need', featurePlace(parsed.file, line), { name: m[1], dir });
+    }
+  }
 }
 
 // --- Run manifest -------------------------------------------------------------
 
-/** @typedef {'passed' | 'failed' | 'skipped' | 'todo' | 'unbound'} ManifestStatus */
+/** @typedef {'passed' | 'failed' | 'skipped' | 'todo' | 'unbound' | 'unmet'} ManifestStatus */
 
 // The account's first line: an in-band schema-version declaration, so the
 // file explains itself on any machine with no other context. Version bumps
@@ -1866,6 +4498,313 @@ function manifestText(rows) {
       || compareCodePoints(a.status, b.status))
     .map((r) => JSON.stringify({ file: r.file, title: r.title, status: r.status }) + '\n')
     .join('');
+}
+
+// --- Placing a manifest (D21, D62, D132) --------------------------------------
+//
+// A manifest is never written straight into its real place M (D62). The
+// placing sequence, the one way every writer places (createManifestWriter and
+// the vitest reporter):
+//   1. M.pending, the pending file (part A5): the mark line (the runner's mark,
+//      the run id, the SHA-256 of the rows), then the manifest's bytes. It is
+//      written whole under a transient name and renamed over M.pending, so a
+//      reader of M.pending also finds a whole file or none.
+//   2. The manifest's bytes, written whole under the transient name and renamed
+//      over M: a reader of M finds the whole old manifest or the whole new one.
+//   3. M.pending is removed if it still carries this run's id; another run's
+//      pending file is left to that run.
+// The transient name is M.pending.<run id>: it begins with the pending file's
+// name (part A5) and is this run's alone, so two runs at once never write one
+// file. On Deno the run therefore needs write access to the manifest's
+// folder, as part A7 says (a fixed transient name would let a grant name
+// files, but two runs at once then collide on it: tried, and rejected).
+// A kill between 1 and 3 leaves M.pending as the record of what that
+// run saw (D132) until a later run replaces it; a kill inside a write leaves
+// at most a transient file, which a later run clears (clearLeftovers). Nothing
+// here removes, truncates or writes into M itself (D21): M changes only by
+// the rename of a whole file over it.
+// Unit 11 (the Bun check) splits the sequence: the run writes step 1 only
+// (writePending) and the check moves it in (steps 2 and 3, placeFromPending).
+
+const PENDING_SUFFIX = '.pending';
+// Part A5, exactly: keys in this order, no spaces, a lowercase UUID v4.
+const PENDING_MARK = /^\{"run-manifest-pending":1,"run":"([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})","sha256":"[0-9a-f]{64}"\}\n/;
+const RUN_ID_TEXT = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
+// Both kinds of transient file begin with these bytes: the pending file's mark
+// line and the manifest's version line.
+const TRANSIENT_HEAD = '{"run-manifest';
+
+/** The pending file of a manifest: its path with `.pending` added. @param {string} manifestPath */
+function pendingPath(manifestPath) {
+  return path.resolve(manifestPath) + PENDING_SUFFIX;
+}
+
+/**
+ * The pending file's bytes for a manifest's text (part A5): the SHA-256 is of
+ * the row lines only, every byte after the newline that ends the version line.
+ * @param {string} text a manifestText @param {string} runId
+ */
+function pendingText(text, runId) {
+  const rows = text.slice(text.indexOf('\n') + 1);
+  const sha = crypto.createHash('sha256').update(rows, 'utf8').digest('hex');
+  return `{"run-manifest-pending":1,"run":"${runId}","sha256":"${sha}"}\n${text}`;
+}
+
+/** The first bytes of a file (enough for the mark line). @param {string} file */
+function fileHead(file) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(256);
+    return buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, 0));
+  } finally { fs.closeSync(fd); }
+}
+
+/**
+ * What sits under a manifest's pending name: nothing (null), the runner's
+ * pending file (its run id), or something that is not the runner's ('foreign'):
+ * a file without the mark line of part A5, a folder, a link (never followed),
+ * or anything else. Only a regular file carrying the mark is the runner's.
+ * @param {string} manifestPath @returns {null | 'foreign' | { run: string }}
+ */
+function pendingState(manifestPath) {
+  const p = pendingPath(manifestPath);
+  /** @type {fs.Stats} */
+  let st;
+  try { st = fs.lstatSync(p); } catch (e) {
+    if (/** @type {any} */ (e)?.code === 'ENOENT') return null;
+    throw e;
+  }
+  if (!st.isFile()) return 'foreign';
+  let head;
+  try { head = fileHead(p); } catch (e) {
+    // Another run removed its pending file between the lstat and the open (two
+    // runs at once): there is none now.
+    if (/** @type {any} */ (e)?.code === 'ENOENT') return null;
+    throw e;
+  }
+  const mark = PENDING_MARK.exec(head);
+  return mark ? { run: mark[1] } : 'foreign';
+}
+
+/**
+ * D132: refuse a run whose manifest's pending name holds a file that is not
+ * the runner's. The refusal names the file and touches nothing.
+ * @param {string} manifestPath
+ */
+function refuseForeignPending(manifestPath) {
+  if (pendingState(manifestPath) === 'foreign') refuse('foreign-pending-file', featurePlace(pendingPath(manifestPath)), null);
+}
+
+/**
+ * Clear the transient files an earlier run of this manifest left (D91, D132):
+ * a name that is the pending file's name, a dot and a run id, holding a
+ * regular file whose bytes are empty or begin as the runner's transient files
+ * begin. Any other file, the pending file itself included, is left as it is.
+ * DECIDED IN THE BUILD: what counts as the runner's own leftover (part B2,
+ * question 5): the name and the first bytes together, so that a file the
+ * runner cut short while writing it is still recognised.
+ * @param {string} manifestPath
+ */
+function clearLeftovers(manifestPath) {
+  const p = pendingPath(manifestPath);
+  const dir = path.dirname(p);
+  const own = new RegExp(`^${path.basename(p).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.${RUN_ID_TEXT}$`);
+  for (const name of fs.readdirSync(dir)) {
+    if (!own.test(name)) continue;
+    const file = path.join(dir, name);
+    try {
+      if (!fs.lstatSync(file).isFile()) continue;
+      const head = fileHead(file).slice(0, TRANSIENT_HEAD.length);
+      if (TRANSIENT_HEAD.startsWith(head)) fs.unlinkSync(file);
+    } catch (e) {
+      // Another run cleared it first (two runs at once).
+      if (/** @type {any} */ (e)?.code !== 'ENOENT') throw e;
+    }
+  }
+}
+
+/**
+ * Write `text` whole under the run's transient name and rename it over
+ * `target`. The transient file is removed when the write or the rename fails.
+ * @param {string} target @param {string} text @param {string} transient
+ */
+function writeWhole(target, text, transient) {
+  try {
+    fs.writeFileSync(transient, text, { flag: 'wx' });
+  } catch (e) {
+    // EEXIST: the name holds a file this call did not create (the caller
+    // chose the run id): it is not ours to remove (second read, claim 11).
+    if (/** @type {any} */ (e)?.code !== 'EEXIST') fs.rmSync(transient, { force: true });
+    throw e;
+  }
+  try {
+    fs.renameSync(transient, target);
+  } catch (e) {
+    fs.rmSync(transient, { force: true });
+    throw e;
+  }
+}
+
+/**
+ * The real place of a manifest. DECIDED IN THE BUILD (part B2, question 3):
+ * a manifest path that is a symbolic link is placed at the link's target, as
+ * the straight write of 0.12.1 did, and the link is kept; the pending and
+ * transient files then sit beside the target, so the rename never crosses a
+ * file system. A link whose target is not there yet is followed too, as that
+ * straight write followed it: the manifest is placed where the link points
+ * (fix round after the first review, its F4).
+ * @param {string} manifestPath
+ * @returns {string}
+ */
+function realManifestPath(manifestPath) {
+  const m = path.resolve(manifestPath);
+  try {
+    if (!fs.lstatSync(m).isSymbolicLink()) return m;
+  } catch (e) {
+    if (/** @type {any} */ (e)?.code === 'ENOENT') return m;
+    throw e;
+  }
+  try { return fs.realpathSync(m); } catch (e) {
+    if (/** @type {any} */ (e)?.code !== 'ENOENT') throw e;
+  }
+  // A dangling link: its target, read as the system reads a relative target
+  // (from the link's own folder); a chain of links is followed the same way.
+  return realManifestPath(path.resolve(fs.realpathSync(path.dirname(m)), fs.readlinkSync(m)));
+}
+
+/**
+ * Step 1 of the placing sequence: the pending file, whole. Refuses first if
+ * the pending name holds a file that is not the runner's (D132).
+ * @param {string} m the real place @param {string} text @param {string} runId
+ * @param {(m: string) => void} onForeign refuses, by throwing
+ */
+function writePending(m, text, runId, onForeign) {
+  if (pendingState(m) === 'foreign') onForeign(m);
+  clearLeftovers(m);
+  writeWhole(pendingPath(m), pendingText(text, runId), `${pendingPath(m)}.${runId}`);
+}
+
+/**
+ * Steps 2 and 3: the manifest's bytes moved into the real place, then this
+ * run's pending file removed.
+ * @param {string} m the real place @param {string} text @param {string} runId
+ */
+function placeFromPending(m, text, runId) {
+  writeWhole(m, text, `${pendingPath(m)}.${runId}`);
+  const left = pendingState(m);
+  if (left !== null && left !== 'foreign' && left.run === runId) {
+    try { fs.unlinkSync(pendingPath(m)); } catch (e) {
+      // Another run replaced and removed it in between (two runs at once).
+      if (/** @type {any} */ (e)?.code !== 'ENOENT') throw e;
+    }
+  }
+}
+
+/**
+ * Place a manifest by the whole sequence. The run id is a fresh UUID v4 for
+ * each placing.
+ * DECIDED IN THE BUILD: "the id of its run" is one id per placing (one per
+ * recorder or reporter judgement); nothing before unit 11 hands a run id in.
+ * @param {string} manifestPath @param {string} text a manifestText
+ * @param {(m: string) => void} [onForeign] refuses, by throwing; the default
+ *   raises the named refusal through the frame
+ */
+function placeManifest(manifestPath, text, onForeign = refuseForeignPending) {
+  const m = realManifestPath(manifestPath);
+  const runId = crypto.randomUUID();
+  writePending(m, text, runId, onForeign);
+  placeFromPending(m, text, runId);
+}
+
+// --- The Bun check, as the runner sees it (D82, D130, D131; unit 11) ---------
+//
+// On Bun the runner cannot see a failure that did not come through a step
+// (D26), so a full run that asked for a manifest never places it itself: it
+// writes the pending file (step 1 of the placing sequence) with the run id of
+// the check that started it, and the check (bun-check.js, the command
+// gnt-bun-test) moves it in after Bun has ended, when Bun's exit code and its
+// report agree with it (steps 2 and 3, placeFromPending). A full run on Bun
+// that no check started is red with `no-bun-check` and places nothing (D130).
+//
+// How the runner knows that a check started this process (part B1,
+// question 1). The check sets GNT_BUN_RUN=<run id>:<run folder> for the Bun it
+// starts AND passes that Bun `--preload=<run folder>/run.preload.js`, a file it
+// wrote. That preload leaves a mark in this realm (BUN_CHECK_MARK): the value
+// it was given and whether GNT_BUN_RUN held exactly that value when it ran.
+// The runner accepts the run when the mark is there, says so, its value is
+// well formed and the run folder still exists. A nested `bun test` (one a test
+// of the run starts; this repository's own subprocess tests, D109) inherits
+// the variable but not the command line, so it carries no mark and adopts
+// nothing. Measured on Bun 1.4.4 (the hand-over of unit 11): a rule by process
+// id fails under --parallel, where a worker's parent is Bun's coordinator,
+// which runs no preload and whose own parent a worker cannot read on every
+// system; and a preload that deletes the variable does not reach the
+// children Bun.spawn starts, which take the environment Bun itself started with.
+const BUN_RUN_ENV = 'GNT_BUN_RUN';
+const BUN_CHECK_MARK = Symbol.for('gherkin-node-test.bun-check');
+
+/**
+ * Was this process started by a Bun check that is still running? `set`: the
+ * variable is set now (it chooses the wording of `no-bun-check`).
+ * @returns {{ accepted: { run: string, folder: string, partial: boolean } | null, set: boolean }}
+ */
+function bunCheckRun() {
+  const now = process.env[BUN_RUN_ENV];
+  const set = typeof now === 'string' && now !== '';
+  const mark = /** @type {any} */ (globalThis)[BUN_CHECK_MARK];
+  if (!mark || mark.announced !== true || typeof mark.value !== 'string') return { accepted: null, set };
+  const colon = mark.value.indexOf(':');
+  const run = mark.value.slice(0, colon);
+  const folder = mark.value.slice(colon + 1);
+  // Part B1, question 3: an id that is not a lowercase UUID v4, or a folder
+  // that is not an absolute path to a run folder that exists, names no check.
+  if (colon < 0 || !new RegExp(`^${RUN_ID_TEXT}$`).test(run) || !path.isAbsolute(folder)) return { accepted: null, set };
+  try {
+    if (!fs.statSync(path.join(folder, 'claims')).isDirectory()) return { accepted: null, set };
+  } catch { return { accepted: null, set }; }
+  return { accepted: { run, folder, partial: mark.partial === true }, set };
+}
+
+/**
+ * The message Bun's report will show for a failure the runner saw, or null
+ * where the runner cannot tell it in advance (the first review's F1: the
+ * check compares it with the failure Bun's report pins on the test).
+ * Measured on Bun 1.4.4 (fix round): Bun's <failure message> is an Error's
+ * message as is, with tabs and line ends (also a 20,000-character one, node's
+ * assert and bun:test's expect); it drops other control characters, replaces
+ * a lone surrogate, writes no message for an empty one, gives an
+ * AggregateError its first error's message, and writes String(value) or
+ * nothing for a thrown value that is not an Error.
+ * DECIDED IN THE FIX ROUND (unit 11): those other cases are null, and the
+ * check then cannot tell the failures apart (a declared limit, beside A8's).
+ * @param {unknown} e @returns {string | null}
+ */
+function bunFailureMessage(e) {
+  if (!(e instanceof Error) || e instanceof AggregateError) return null;
+  const m = e.message;
+  // The second read's F1-1: an empty message is one Bun shows as none; it is
+  // recorded as '' (a known message), not as the null of "cannot tell".
+  if (typeof m !== 'string') return null;
+  if (m === '') return '';
+  // A lone surrogate, or a control character other than a tab or a line end.
+  return /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ufffe\uffff]/.test(m)
+    ? null : m;
+}
+
+/** The file name of a claim: one test file's one manifest. @param {string} testFile @param {string} manifest */
+function bunClaimId(testFile, manifest) {
+  return crypto.createHash('sha256').update(`${testFile}\u0000${manifest}`).digest('hex').slice(0, 32);
+}
+
+/**
+ * Write a JSON record into the check's run folder, whole: a transient name
+ * the check never reads (it reads `*.json`), then a rename.
+ * @param {string} file @param {object} body
+ */
+function writeRunRecord(file, body) {
+  const transient = `${file}.${crypto.randomUUID()}`;
+  fs.writeFileSync(transient, JSON.stringify(body), { flag: 'wx' });
+  fs.renameSync(transient, file);
 }
 
 /**
@@ -1927,7 +4866,7 @@ function manifestText(rows) {
  * recorded, never poisoned" rule decides WHEN it fires, but it receives the
  * rows instead of the file being written — the reporter merges the shards'
  * rows and writes the one account.
- * @param {string} manifestPath
+ * @param {string} manifestPath null (cast at the one call that passes it, D162: a call that asked for no manifest) makes the writer a judge that writes nothing
  * @param {(rows: { file: string, title: string, status: ManifestStatus }[]) => void} [sink]
  * @param {(wrapped: string[], recorded: string[]) => void} [onProgress] called at the end
  *   of registration and after every recorded outcome: which scenario tests the
@@ -1936,28 +4875,249 @@ function manifestText(rows) {
  * @param {() => void} [onPoison] called once when a body is re-invoked: a shard
  *   uses it to withdraw the part it already wrote (retry re-runs a failed
  *   last scenario AFTER its outcome was recorded and the part written)
+ * @param {(fn: () => any) => void} [endOfFile] the host runner's end-of-file
+ *   hook (vitest's afterAll, handed in by the vitest entry): when given, the
+ *   manifest is placed there and nowhere earlier, so that a retry or repeat
+ *   that runs a body again first poisons the recorder (D30)
+ * @param {Set<object>} [owners] the step registries of this call: on Node and
+ *   Deno, a refusal recorded after the call is complete withholds its
+ *   manifest only when one of them raised it (D152)
+ * @param {{ check: ReturnType<typeof bunCheckRun>, claimId: string } | null} [bun] unit 11: a call
+ *   run on Bun, whatever runner is bound (D164, unit 18). The manifest is never placed here: with a check
+ *   that started the run, the pending file is written for the check to place;
+ *   without one, a full run is refused (`no-bun-check`, D130).
+ * @param {(() => void) | null} [onFileSkip] second read of unit 13b, 3.1: on Bun, through the check, a call that asked for no
+ *   manifest (so it has no claim) tells the check, when its test file skipped scenarios, so that its failing end hook is
+ *   not read as stray work of another file
  */
-function createManifestWriter(manifestPath, sink, onPoison, onProgress) {
+function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFile, owners, bun = null, onFileSkip = null) {
   /** @type {{ file: string, title: string, status: ManifestStatus }[]} */
   const rows = [];
   let pending = 0;        // wrapped scenario bodies not yet resolved
   let registered = false; // set by done() once every row source is known
   let poisoned = false;   // a body was re-invoked; the account is unreliable
+  let checks = 0;         // the call's own check tests not yet run (see check())
+  // D21: a refused run leaves the older manifest exactly as it is. Every
+  // refusal recorded in this process after the recorder was made (one a
+  // step's code caught included: unit 4's hand-off) withholds the manifest;
+  // the refusal's own line is the reason the run gives (D134).
+  // DECIDED IN THE BUILD: the window is this recorder's life, so a refusal
+  // another test file raised earlier in a shared process (Bun, vitest without
+  // isolation) does not withhold this call's manifest. Entries the shard loop
+  // removes from the record (refusals of files a shard does not run) are
+  // removed at load, from above this mark.
+  const refusalMark = refusalsRaised.length;
+  // D152 (fix round after the first review of unit 9b, F1): a manifest
+  // answers for its own call. Where the placing is at the end of the process
+  // (atExit, below), the scenarios of other test files of a shared process
+  // (node --test --test-isolation=none) run inside this recorder's life and
+  // after it, so there a refusal withholds this manifest only when a
+  // registry of this call raised it (a definition too late, from a step or
+  // an end hook, D21; a lookup refusal in one of its scenarios).
+  // DECIDED IN THE FIX ROUND: a refusal no registry raised (a feature file's,
+  // a foreign pending file) is never this call's in that window: this
+  // call's own are raised before its recorder exists, or by its own writer,
+  // which then throws and places nothing. Bun and vitest keep the window
+  // above (unit 11, D30). A question for the owner.
+  /** @param {number} from */
+  const refusedSince = (from) => (atExit
+    ? refusalsRaised.slice(from).some((e) => e.unowned === true || (e.owner !== null && owners?.has(e.owner) === true))
+    : refusalsRaised.length > from);
   /** @type {string[]} */
   const wrapped = [];     // test titles of every wrapped scenario body
   /** @type {string[]} */
   const recorded = [];    // ... of those whose outcome has been recorded
-  const base = path.dirname(path.resolve(manifestPath));
+  // Unit 13 (D39, D110): where each wrapped scenario is in its feature file, and which bodies have begun and not
+  // ended (a process that ends inside one is the early exit, not a skip).
+  /** @type {Record<string, { file: string, line: number }>} */
+  const scenarioPlaces = {};
+  const inflight = new Set();
+  // D162 (unit 13b): a call that asked for no manifest has the same counts and the same judge, and writes nothing: no
+  // manifestPath, no pending file, no placing.
+  const judgeOnly = manifestPath === null;
+  const base = path.dirname(path.resolve(manifestPath ?? '.'));
   /** @param {string} f */
   const norm = (f) => path.relative(base, path.resolve(f)).split(path.sep).join('/');
-  const maybeWrite = () => {
-    if (poisoned || !registered || pending > 0) return;
+  // D30: with an end-of-file hook, only the hook opens the placing.
+  let atEnd = !endOfFile;
+  if (!sink && !judgeOnly) manifestsPending.add(/** @type {string} */ (manifestPath));
+  // Unit 10, vitest with the reporter: a pending timer judged at the end of
+  // this test file withdraws the part handed over (see partWithdrawals).
+  if (sink && onPoison) {
+    partWithdrawals.add({ file: String(vitestWorker()?.filepath ?? ''), withdraw: () => {
+      if (poisoned) return;
+      poisoned = true;
+      onPoison();
+    } });
+  }
+  /** @type {Promise<void> | null} */
+  let placing = null;
+  /**
+   * D39, D110: the scenarios the TEST FILE skipped: wrapped, no outcome, while every check of the call ran. A run that
+   * is not whole is never judged here (D134: "is not touched by this"; first review, F1, F2): a name filter on Node
+   * (read from the flags), a partial run under the Bun check (its mark), a process that ended by an explicit exit
+   * (runIsNotWhole). A name filter on Deno is not readable: declared limit (hand-over).
+   * D161 (unit 13b): unrun checks beside unrun scenarios are a test file's skip only for a call that asked for a manifest
+   * and where the filter is readable (filterIsReadable); a call with no manifest keeps the older rule (every check ran),
+   * because a stub runner that never runs a body is not a test file that skips (the in-process tests bind such stubs). Only on a call the process places
+   * (Node, Bun, Deno): vitest's are the reporter's (see vitest-reporter.mjs, judgeFileSkips).
+   * @returns {string[]} test titles
+   */
+  const skippedByFile = () => (!registered || (checks > 0 && (judgeOnly || !filterIsReadable())) || poisoned || inflight.size > 0 || runIsNotWhole() ? [] : wrapped.filter((t) => !recorded.includes(t)));
+  // Unit 11: what the call's own checks did, by title (passed or failed), for
+  // the Bun check: a check the runner saw pass that Bun's report shows failed
+  // had work of another scenario fail while it ran.
+  /** @type {Record<string, 'passed' | 'failed'>} */
+  const checkOutcomes = {};
+  // Unit 11, the first review's F1: the message of each failure the runner
+  // saw (a scenario's or a check's), by test title, or null where Bun's
+  // report cannot be told in advance (bunFailureMessage).
+  /** @type {Record<string, string | null>} */
+  const failureMessages = {};
+  // Unit 11: the outcome record of this call for the Bun check is written once:
+  // the pending file was written, or the runner withheld the manifest (and
+  // said why), so the check does not call it a run that ended early.
+  let bunSettled = false;
+  const bunAccepted = bun?.check.accepted && !bun.check.accepted.partial ? bun.check.accepted : null;
+  /** @param {object} body */
+  const bunOutcome = (body) => {
+    if (!bun || !bunAccepted || bunSettled) return;
+    bunSettled = true;
+    writeRunRecord(path.join(bunAccepted.folder, 'outcomes', `${bun.claimId}.json`), body);
+  };
+  const bunWithheld = () => {
+    // DECIDED IN THE BUILD (unit 11): a record that cannot be written (the
+    // check's folder is gone) is passed over: the reason the runner gives is
+    // its own refusal, and the check reads a missing record as a test file
+    // that wrote no pending file, which is red too.
+    try { bunOutcome({ state: 'withheld' }); } catch { /* see above */ }
+  };
+  // D151 (unit 9b): on Node and Deno, where the runner places the manifest
+  // itself, it is placed when the process ends (placeAtEnd). At the last
+  // outcome the pending file is written whole (step 1 of the sequence), so a
+  // killed run leaves it as its record (D132) and a write error or a foreign
+  // file still fails the last test there. Bun keeps its placing (unit 11's
+  // check), vitest its end-of-file hook (D30), a shard or a reporter's whole
+  // call its sink.
+  const atExit = !sink && !endOfFile && !isBun && !(/** @type {any} */ (globalThis).__vitest_worker__);
+  // The one exit listener does the placing: install it now, also for a call
+  // whose scenarios a stub runs (no scenario of the runtime's own registers).
+  if (atExit) installExitJudge();
+  if (!sink && !endOfFile) {
+    const judge = () => {
+      const titles = skippedByFile();
+      // On Bun a run the check watches is complete as far as the runner goes: it says it was withheld, so the check
+      // does not add its own "ended early" line (unit 11, bunOutcome).
+      if (titles.length > 0) { bunWithheld(); try { onFileSkip?.(); } catch { /* the refusal printed is the runner's own */ } }
+      return titles.map((t) => ({ scenario: t, place: scenarioPlaces[t] ? featurePlace(scenarioPlaces[t].file, scenarioPlaces[t].line) : null }));
+    };
+    if (isBun) {
+      // Bun runs no exit listener at a natural end and runs every test file in one process: each call is judged at the
+      // end of its own file, by a failing end hook (as the filter guard does), the lines printed first.
+      // THE GATE OF UNIT 13: outside `bun test` (a runner bound in a plain Bun program, as this repository's child runs
+      // are) bun:test refuses an end hook ("Cannot use afterAll() outside of the test runner"), and the refusal broke the
+      // call at load. There the call is NOT judged for test-file skips, as before this unit: a DECLARED LIMIT, handed to
+      // the unit that sends a bound runner's full run on Bun through the check (D164).
+      try {
+        // node:test's `after`, through Bun's shim, not bun:test's afterAll: a call made inside a running test (a stub
+        // runner bound in a test, as this repository's in-process tests do) hangs that test under afterAll (see the
+        // refusal frame's end hook).
+        require('node:test').after(() => {
+          if (printFileSkips(judge())) throw new Error('a scenario the test file skipped has no outcome: the run is red (see the gherkin-node-test lines above)');
+        });
+      } catch { /* not inside `bun test`: see above */ }
+    } else fileSkipJudges.add(judge);
+  }
+  const armForExit = () => {
+    if (poisoned || refusedSince(refusalMark)) return;
+    if (outsideSeen.length > 0) {
+      // Withheld before anything was written: the line named it when the
+      // failure was seen, or names it now (as place() does).
+      if (!manifestsNamed.has(manifestPath)) {
+        manifestsNamed.add(manifestPath);
+        console.error(outsideLine(outsideSeen[0], manifestPath));
+      }
+      return;
+    }
+    const m = realManifestPath(manifestPath);
+    const runId = crypto.randomUUID();
+    const text = manifestText(rows);
+    writePending(m, text, runId, refuseForeignPending);
+    placingsAtEnd.push({ manifestPath, m, text, runId,
+      // Unit 10: a pending timer withholds by its own term (not a refusal of a
+      // registry, not a failure outside a step).
+      withheld: () => poisoned || refusedSince(refusalMark) || outsideSeen.length > 0 || timersPendingSeen });
+  };
+  const place = () => {
+    // Judged again after the settle: a failure that landed in it counts.
+    if (poisoned || refusalsRaised.length > refusalMark) { bunWithheld(); return; }
+    // Unit 10, Bun: the pending timers are judged before Bun's placing, which
+    // comes inside the last scenario's test (unit 11 keeps it there); the
+    // host's end-of-file hooks run after it (a declared limit, see judgeTimers).
+    if (isBun && !sink && judgeTimers()) process.exitCode = 1;
+    // Unit 10, vitest without the reporter: the placing is the end hook (D30),
+    // which runs before the runner's judging hook; it judges first.
+    if (endOfFile) judgeTimersOrThrow();
+    if (timersPendingSeen) { bunWithheld(); return; }
+    // D28: a failure seen outside a step withholds the manifest; the line
+    // names it (printed when the failure was seen, or here, for a manifest no
+    // printed line named yet).
+    if (outsideSeen.length > 0) {
+      // Reached only when the first failure of the process was seen before
+      // this recorder existed (a process shared by test files). No row builds
+      // that: the first review's F8, declared in the hand-over, not tested.
+      if (!sink && !manifestsNamed.has(manifestPath)) {
+        manifestsNamed.add(manifestPath);
+        console.error(outsideLine(outsideSeen[0], manifestPath));
+      }
+      return;
+    }
     // Every account begins with the in-band schema declaration — see
     // manifestText. Zero rows (unreachable from the public path — an empty
     // directory is refused before a recorder exists) still write the
     // declaration line: whatever this writer writes is an account.
     if (sink) sink(rows);
-    else fs.writeFileSync(manifestPath, manifestText(rows));
+    else if (bun) {
+      // Unit 11: on Bun the check places (D82); without a check that started
+      // the run, a full run is red and places nothing (D130, D21).
+      if (bun.check.accepted === null) {
+        refuse('no-bun-check', null, { path: placeText({ file: path.resolve(manifestPath) }), set: bun.check.set });
+      }
+      // A run the check was given a name filter or test paths for places
+      // nothing and writes nothing (part A6, D134's last clause).
+      if (!bunAccepted) return;
+      try {
+        writePending(realManifestPath(manifestPath), manifestText(rows), bunAccepted.run, refuseForeignPending);
+      } catch (e) {
+        bunWithheld();
+        throw e;
+      }
+      bunOutcome({ state: 'pending', checks: checkOutcomes, failures: failureMessages });
+      manifestsPending.delete(manifestPath);
+    } else {
+      placeManifest(manifestPath, manifestText(rows));
+      manifestsPending.delete(manifestPath);
+    }
+  };
+  /** @returns {Promise<void> | undefined} */
+  const maybeWrite = () => {
+    if (judgeOnly) return undefined;
+    if (!registered || pending > 0 || checks > 0 || !atEnd) return undefined;
+    // Unit 11: a complete run that is withheld says so to the Bun check.
+    if (poisoned || refusedSince(refusalMark)) { bunWithheld(); return undefined; }
+    // D28: the placing waits one turn of the event loop, so that a failure of
+    // work the last scenario left behind that is already due (a rejection, a
+    // timer of 0 ms, an immediate) lands first and withholds it.
+    // DECIDED IN THE BUILD (unit 9): one turn, no more. On Bun later work
+    // never runs (Bun ends the file). On Node and Deno (D151, unit 9b) the
+    // turn only decides whether the pending file is written; the manifest is
+    // placed at the end of the process (placeAtEnd).
+    // DECIDED IN THE BUILD (unit 9b): the turn is kept on Node and Deno too.
+    // On Deno it is needed: the last test waits for it, and a file read the
+    // last step left in flight lands inside it; without it deno test ends the
+    // file (unload) first and the read lands after the placing (measured).
+    placing ??= settleOneTurn().then(atExit ? armForExit : place);
+    return placing;
   };
   return {
     /**
@@ -1980,13 +5140,21 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress) {
      * @param {string} file @param {string} title
      * @param {() => Promise<void>} fn
      * @param {{ ok: ManifestStatus, err: ManifestStatus }} [statuses]
+     * @param {string} [testTitle] @param {number} [line] the scenario's line in its feature file (unit 13: where `untagged-skip` is said)
      * @returns {() => Promise<void>}
      */
-    wrap(file, title, fn, statuses = { ok: 'passed', err: 'failed' }, testTitle = title) {
+    wrap(file, title, fn, statuses = { ok: 'passed', err: 'failed' }, testTitle = title, line = undefined) {
       pending += 1;
       wrapped.push(testTitle);
+      if (line !== undefined) scenarioPlaces[testTitle] = { file: path.resolve(file), line };
       let invoked = false;
       return async () => {
+        if (invoked && judgeOnly) {
+          // D162: a re-run body (retry, repeats) is no skip, and this call never refused it before: run it. Its first run
+          // is recorded; the call is still judged (fix round after the first review, F5: poisoning the call here hid
+          // every scenario the test file skipped from the judge).
+          return fn();
+        }
         if (invoked) {
           // Poison FIRST: this throw fails the run, but the runner may have
           // already observed every first invocation and written — later
@@ -2001,19 +5169,22 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress) {
             + 'the manifest option.');
         }
         invoked = true;
+        inflight.add(testTitle);
         let threw = false;
         try {
           await fn();
         } catch (e) {
           threw = true;
+          if (bunAccepted) failureMessages[testTitle] = bunFailureMessage(e);
           throw e;
         } finally {
+          inflight.delete(testTitle);
           rows.push({ file: norm(file), title, status: threw ? statuses.err : statuses.ok });
           recorded.push(testTitle);
           pending -= 1;
           onProgress?.(wrapped, recorded);
           try {
-            maybeWrite();
+            await maybeWrite();
           } catch (e) {
             // The scenario's own failure outranks a write failure — the same
             // precedence executeSteps gives step failures over cleanup
@@ -2024,16 +5195,574 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress) {
         }
       };
     },
+    /**
+     * Wrap one of the call's own check tests (the definers check, the
+     * per-feature ratchet, the only-names and wip checks). A full run is one
+     * in which every scenario's outcome AND every check of the call was
+     * observed (D134): a name filter skips the checks, so a filtered run of a
+     * folder whose rows are all known at registration places nothing (unit
+     * 6's pinned case), on every runtime, whether or not it can expose its
+     * filter. A check counts once it has run, passed or failed: a red check
+     * is a red run, and its manifest records the scenarios as before.
+     * @param {() => any} fn @param {string} [title] the check's test title (unit 11: its outcome is recorded for the Bun check)
+     * @returns {() => Promise<void>}
+     */
+    check(fn, title) {
+      checks += 1;
+      let ran = false;
+      return async () => {
+        let threw = false;
+        try {
+          await fn();
+        } catch (e) {
+          threw = true;
+          if (bunAccepted && title !== undefined && !ran) failureMessages[title] = bunFailureMessage(e);
+          throw e;
+        } finally {
+          if (!ran) {
+            ran = true;
+            checks -= 1;
+            if (title !== undefined) checkOutcomes[title] = threw ? 'failed' : 'passed';
+            // The check's own failure outranks a write failure, as in wrap.
+            try { await maybeWrite(); } catch (e) { if (!threw) throw e; }
+          }
+        }
+      };
+    },
+    /**
+     * D165 (unit 18): a call in which every scenario is unmet on this host (nothing runnable registered) is red with
+     * `all-unmet`, and a red run places no manifest and leaves an older one as it is (D21): this call writes no pending
+     * file and places nothing, and is not judged for test-file skips (nothing could have run). Under the vitest reporter
+     * (a sink) the reporter judges the run as a whole (checkAllUnmet) and does the same: a shard's unmet scenarios
+     * beside a shard that runs are not an all-unmet run.
+     */
+    withholdAllUnmet() { if (!sink) poisoned = true; },
+    /** @returns {Record<string, { file: string, line: number }>} where each wrapped scenario is (the reporter's `untagged-skip`) */
+    places() { return { ...scenarioPlaces }; },
     /** Every registration has happened; write now if nothing is pending. */
     done() {
       registered = true;
       onProgress?.(wrapped, recorded);
+      // D30: the host's end of the test file runs after every retry and repeat.
+      // The hook returns the placing, so a write failure fails the file.
+      if (endOfFile) endOfFile(() => { atEnd = true; return maybeWrite(); });
+      // A call registers at least two checks of its own, so this never places.
       maybeWrite();
     },
   };
 }
 
 /** @typedef {ReturnType<typeof createManifestWriter>} ManifestRecorder */
+
+// The real timers, taken when the runner loads: a step that installs fake
+// timers (and leaves them) must not stop the placing.
+// --- Pending timers (D107, D117, D155 to D158; unit 10) -----------------------
+//
+// The runner notes each timer as it is set, with the scenario that was alive
+// then (its steps and its deferred cleanups: "set while this scenario was
+// running", D67, never "set by"), and forgets it when it fires or is cleared.
+// A timer set while no scenario is alive is noted with no scenario and never
+// counts (D117: "during a scenario's life"). What is wrapped, once per realm
+// (a second copy of the runner, as vitest loads one per test file, finds the
+// wrappers in place and shares their record):
+//  - globalThis.setTimeout, setInterval, clearTimeout, clearInterval;
+//  - the same four of node:timers (the same functions on Node, Bun and Deno);
+//  - setTimeout and setInterval of node:timers/promises.
+// Each wrapper calls the real function with the same `this` and arguments and
+// returns what it returned: the handle is the runtime's own object, untouched
+// (ref, unref, refresh, hasRef, its number). Measured (Node 24.22, Bun 1.4.4,
+// Deno 2.9.6): an ESM import of node:timers or node:timers/promises sees the
+// wrappers on Node (syncBuiltinESMExports); on Deno an ESM import of
+// node:timers/promises does and one of node:timers does not; on Bun neither
+// ESM import does, only require() and the default export. Those are a
+// declared limit of their own, ESM imports of the timer modules (review F7 of
+// unit 10): not D158's copy taken before the runner loaded (row 18), since in
+// the usual layout the runner is imported before the step file that imports
+// them, and they are still not seen.
+
+/** The record, shared by every copy of the runner in this realm. */
+const TIMER_STATE_KEY = Symbol.for('gherkin-node-test.timer-record');
+/**
+ * @typedef {{ scenario: string | null, handle: any, ended: boolean, judged: boolean }} TimerEntry
+ * `handle` is what the runtime returned (null for the promise forms). Whether
+ * the runtime waits for a timer is not kept: D156 counts both kinds.
+ * @typedef {{ life: string[], record: Set<TimerEntry>, byHandle: Map<any, TimerEntry>,
+ *   real: { setTimeout: typeof setTimeout }, limits: number }} TimerState
+ * `limits`: inside a call that makes a time limit the runtime keeps for the
+ * author (D157), where a timer made is that limit and never counts.
+ */
+/** @type {TimerState} */
+const timerState = (() => {
+  const g = /** @type {any} */ (globalThis);
+  if (g[TIMER_STATE_KEY]) return g[TIMER_STATE_KEY];
+  /** @type {TimerState} */
+  const state = { life: [], record: new Set(), byHandle: new Map(), real: { setTimeout: g.setTimeout }, limits: 0 };
+  Object.defineProperty(g, TIMER_STATE_KEY, { value: state });
+  installTimerWrappers(state);
+  return state;
+})();
+
+/**
+ * Run a scenario's steps and cleanups as its life: a timer set meanwhile is
+ * noted with its title. Every scenario runFeature runs, whatever runner
+ * registered it. The title noted is the scenario started last among those
+ * alive (one at a time inside one process; unit 8's rule for exitWatch).
+ * DECIDED IN THE BUILD (unit 10): with scenarios that run at once in one
+ * process (vitest's concurrent mode; review row 1.6c), the timer is noted
+ * with the one that started last, as the early-exit line names it.
+ * A worker of a kind the runtime cannot report on, started in the life, is
+ * refused when it ends (refuseWorkerStarted).
+ * @template T @param {string} title @param {() => Promise<T>} fn @param {object | null} [owner]
+ * @returns {Promise<T>}
+ */
+async function inScenarioLife(title, fn, owner = null) {
+  timerState.life.push(title);
+  scenarioOwners.push(owner);
+  listenForCarried();
+  /** @type {T} */
+  let value;
+  try {
+    value = await fn();
+  } catch (e) {
+    // The scenario's own failure is what its test shows; a worker it started
+    // is still on record (and the guards say it at the end).
+    try { refuseWorkerStarted(title, owner); } catch { /* on record: see refuse */ }
+    throw e;
+  } finally {
+    timerState.life.splice(timerState.life.lastIndexOf(title), 1);
+    scenarioOwners.splice(scenarioOwners.lastIndexOf(owner), 1);
+  }
+  refuseWorkerStarted(title, owner, true);
+  return value;
+}
+
+// --- Workers a runtime cannot report on (D124, D126; unit 10) ------------------
+//
+// Deno reports nothing of a worker of the Node kind (node:worker_threads), Bun
+// nothing of one of the browser kind (the global Worker). A step that starts
+// one, while a scenario is alive (its steps and its deferred cleanups, as for
+// timers), turns the run red with the refusal unreported-worker, raised by the
+// runner when that scenario's life ends: the scenario's test fails with it and
+// the manifest is withheld (refusedSince). Noticed without a listener on the
+// worker and without changing it (measured, Deno 2.9.6, Bun 1.4.4):
+//  - Deno: node:worker_threads publishes each new worker on the diagnostics
+//    channel 'worker_threads', inside its constructor, whatever way it was
+//    obtained (an ESM import, require()).
+//  - Bun: the channel never fires; the global Worker is swapped for a proxy
+//    whose construct notes the start and builds the real one (instanceof,
+//    statics and the prototype are the real ones'). A copy of Worker taken
+//    before the runner loaded is not seen (a declared limit).
+// Node and vitest report a worker's failure: not red from this rule.
+// DECIDED IN THE BUILD (unit 10): the place is the user's code that called the
+// constructor (not the feature file's step line); a worker started by a
+// deferred cleanup is refused too (the scenario's life, as for timers); the
+// refusal is raised when the life ends, never inside the constructor.
+/** @type {{ scenario: string, place: Place | null }[]} */
+const workerStarts = [];
+/**
+ * The registries of the scenarios alive in this copy, beside timerState.life:
+ * a refusal carried from a worker is charged to the one alive when it lands
+ * (DECIDED IN THE BUILD (unit 10): none alive, no owner; on Node and Deno it
+ * then withholds no manifest of a call, and its guards still turn the run red).
+ * @type {(object | null)[]}
+ */
+const scenarioOwners = [];
+
+/** The first frame of the stack in a file of the user's (not the runner's, not the runtime's). @returns {Place | null} */
+function workerStartPlace() {
+  for (const frame of (new Error().stack || '').split('\n')) {
+    const t = frame.trim();
+    if (!t.startsWith('at ')) continue;
+    let loc = t.slice(3);
+    const open = loc.indexOf('(');
+    if (open !== -1 && loc.endsWith(')')) loc = loc.slice(open + 1, -1);
+    const m = loc.match(/^(.+):(\d+):\d+$/);
+    if (!m || SELF_FILES.includes(m[1]) || sameFile(m[1], __filename)) continue;
+    if (m[1].startsWith('file://')) return isBun ? null : { file: url.fileURLToPath(m[1]), line: Number(m[2]) };
+    if (path.isAbsolute(m[1])) return { file: m[1], line: Number(m[2]) };
+  }
+  return null;
+}
+
+/** A worker of the refused kind was started: noted with the scenario alive, if any. */
+function noteWorkerStart() {
+  const life = timerState.life;
+  if (life.length === 0) return; // outside every scenario's life: not this rule's
+  workerStarts.push({ scenario: life[life.length - 1], place: workerStartPlace() });
+}
+
+/**
+ * The end of a scenario's life: a worker of the refused kind started in it is
+ * refused (the first one; D61). `owner`: the scenario's registry, so that the
+ * refusal withholds the manifest of its call where the placing is at the end of
+ * the process (D152). `show`: the scenario's test fails with it.
+ * @param {string} title @param {object | null} owner @param {boolean} [show]
+ */
+function refuseWorkerStarted(title, owner, show = false) {
+  const i = workerStarts.findIndex((w) => w.scenario === title);
+  if (i === -1) return;
+  const start = workerStarts[i];
+  for (let j = workerStarts.length - 1; j >= 0; j -= 1) if (workerStarts[j].scenario === title) workerStarts.splice(j, 1);
+  const before = refusalsRaised.length;
+  try {
+    refuse('unreported-worker', start.place, { scenario: title, runtime: isBun ? 'Bun' : 'Deno',
+      withheld: manifestsPending.size > 0 }, owner);
+  } catch (e) {
+    if (show) for (const r of refusalsRaised.slice(before)) r.shown = true;
+    throw e;
+  }
+}
+
+(function installWorkerNotice() {
+  const g = /** @type {any} */ (globalThis);
+  const KEY = Symbol.for('gherkin-node-test.worker-notice');
+  if (g[KEY] || !(isDeno || isBun)) return;
+  Object.defineProperty(g, KEY, { value: true });
+  if (isDeno) {
+    require('node:diagnostics_channel').subscribe('worker_threads', noteWorkerStart);
+    return;
+  }
+  const Real = g.Worker;
+  if (typeof Real !== 'function') return;
+  g.Worker = new Proxy(Real, {
+    construct(target, args, newTarget) {
+      // Constructed first: a construction that throws started no worker
+      // (second read of unit 10, 6.1).
+      const made = Reflect.construct(target, args, newTarget === g.Worker ? target : newTarget);
+      noteWorkerStart();
+      return made;
+    },
+  });
+})();
+
+/** A pending timer was judged at the end of a test file: the run is red and no manifest is placed. */
+let timersPendingSeen = false;
+
+/**
+ * vitest with the reporter: the withdrawals of this test file's parts (a
+ * whole-directory call's, a shard's), each of which the worker has already
+ * handed over at the last outcome. A pending timer judged at the end of the
+ * file withdraws them, as a re-invoked body does (a poison marker), so the
+ * reporter places no manifest. Each belongs to the test file that made it: a
+ * judgement withdraws the parts of its own file (every call of the file, also
+ * a call in a later describe that has not run yet) and drops those of earlier
+ * files, so that in a worker reused for several files a later file's judgement
+ * never withdraws an earlier file's part (second read of unit 10, 3.1: a
+ * judgement at the end of the first describe emptied the second describe's).
+ * @type {Set<{ file: string, withdraw: () => void }>}
+ */
+const partWithdrawals = new Set();
+
+/** The vitest worker this realm runs in, if any. */
+const vitestWorker = () => /** @type {any} */ (globalThis).__vitest_worker__;
+
+/**
+ * The judgement (D155): every timer set during a scenario's life and still
+ * pending now turns the run red. Returns the one line, naming each scenario
+ * that was running when such a timer was set, once; prints it, except on
+ * vitest, where the caller throws it from the end hook. Each timer is judged
+ * once (a later test file of the same process is not charged with it). The
+ * runner does not wait for the timers and does not end the process.
+ * @returns {string | null} the line, when a pending timer was judged now
+ */
+function judgeTimers() {
+  /** @type {string[]} */
+  const scenarios = [];
+  for (const e of [...timerState.record]) {
+    if (e.judged || e.scenario === null || !timerPending(timerState, e)) continue;
+    e.judged = true;
+    if (!scenarios.includes(e.scenario)) scenarios.push(e.scenario);
+  }
+  const file = String(vitestWorker()?.filepath ?? '');
+  /** @type {(() => void)[]} */
+  const withdrawals = [];
+  for (const w of [...partWithdrawals]) {
+    if (w.file === file) withdrawals.push(w.withdraw);
+    else partWithdrawals.delete(w);
+  }
+  if (scenarios.length === 0) return null;
+  timersPendingSeen = true;
+  for (const w of withdrawals) w();
+  const vitest = !!vitestWorker();
+  // D155: Node waits for a timer that keeps the process alive, and the runner
+  // sees a failure in it; told to end at once, it does not. vitest (in a
+  // Node process) ends the test file and drops its timers.
+  const how = !isBun && !isDeno && !vitest && !process.execArgv.includes('--test-force-exit') ? 'left' : 'unseen';
+  const line = `gherkin-node-test: ${refusalText('pending-timer', null,
+    { how, scenarios, unknown: false, withheld: manifestsPending.size > 0 || withdrawals.length > 0 })}`;
+  if (!vitest) console.error(line);
+  return line;
+}
+
+/**
+ * vitest: the judgement in an end hook of the test file throws its line, so
+ * that the file is red (vitest prints the error once). Not catchable by user
+ * code: the runner's own hook throws it.
+ */
+function judgeTimersOrThrow() {
+  const line = judgeTimers();
+  if (line) throw new Error(line);
+}
+
+let timerJudgeArmed = false;
+/**
+ * Arm the moment of judging (D155) at every call (on Deno once per test file:
+ * its one end hook), for a run of the runtime's own runner or of the vitest
+ * entry (measured, unit 10):
+ *  - Node: node:test runs a file's end hooks (`after`) in the order they were
+ *    registered, right after its last test. The runner's end hook adds one
+ *    more through its context (`t.after`), which runs after every end hook of
+ *    the file, those registered later included; it judges one turn later,
+ *    outside any timer's callback. Under --test-isolation=none each file's
+ *    call has its own, at the end of the process's last file or earlier.
+ *    Inside a describe the hook is the judgement itself, at the describe's end.
+ *  - Deno: the unload event (installExitJudge), after the file's hooks.
+ *  - Bun: in Bun's placing, when a manifest is asked for (createManifestWriter),
+ *    and in an end hook of the runner's for a run without one.
+ *  - vitest (the entry's afterAll, `vitestEnd`): vitest runs end hooks last
+ *    registered first, so this hook, registered at the call, runs after every
+ *    end hook the host registers after the call. With a manifest placed at the
+ *    end of the file (D30), the placing judges first (createManifestWriter),
+ *    since its hook is registered after this one and runs before it.
+ * @param {((fn: () => any) => void) | undefined} [vitestEnd]
+ */
+function armTimerJudge(vitestEnd) {
+  if (vitestEnd) {
+    // DECIDED IN THE BUILD (unit 10): an end hook the host registers BEFORE
+    // the call runs after this judgement on vitest (a timer it clears is
+    // counted): a declared limit, as the reverse is on Bun.
+    // At every call, not once per test file (review F5 of unit 10): a call
+    // inside a describe registers its hook in that describe, which runs at
+    // the describe's end; a later call in another describe needs its own.
+    // A timer is judged once, so a second hook of one scope finds nothing.
+    vitestEnd(async () => { await settleOneTurn(); judgeTimersOrThrow(); });
+    return;
+  }
+  if (vitestWorker()) return;
+  // Node and Bun: a hook at every call, not once per process or per test file
+  // (second read of unit 10, 3.4, as review F5 was for vitest): a call inside a
+  // describe registers its hook in that describe, which runs at the describe's
+  // end, so a later call in another describe needs its own. A timer is judged
+  // once, so a second hook finds nothing. Deno judges in its unload event: its
+  // one end hook (the turn, the channel) is registered once.
+  if (isDeno && timerJudgeArmed) return;
+  timerJudgeArmed = true;
+  // One moment with or without a manifest (third builder, from the main
+  // session's note on question 6): the placing waits one turn of the event
+  // loop (settleOneTurn, D28) before it judges; every judgement here waits
+  // the same turn first, so a 0 ms timer an early scenario set has fired by
+  // then in a run with no manifest too. Measured before the change: red
+  // without a manifest, green with one, on Deno, Bun and vitest.
+  if (isDeno) {
+    // Deno judges in the unload event, which cannot wait: the turn is taken
+    // in an end hook of the file (Deno's node:test after(), run before the
+    // unload event; not run when every test was filtered out, when no scenario
+    // ran and no timer can be counted).
+    /** @type {any} */ (runnerModule).after(async () => { await settleOneTurn(); closeCarried(); });
+    return;
+  }
+  if (isBun) {
+    // DECIDED IN THE BUILD (unit 10): Bun runs end hooks in the order they
+    // were registered and gives no later one; an end hook registered after
+    // runFeatures that clears a timer runs after this judgement.
+    /** @type {(fn: () => Promise<void>) => void} */ (endHook)(async () => {
+      await settleOneTurn();
+      if (judgeTimers()) process.exitCode = 1;
+    });
+    return;
+  }
+  // A hook of a describe gets the suite's context, which has no `after`: there
+  // the judgement is the hook itself, at the end of that describe (3.4).
+  /** @type {(fn: (t: any) => void) => void} */ (endHook)((t) => {
+    const judge = async () => {
+      await settleOneTurn();
+      judgeTimers();
+    };
+    if (typeof t?.after === 'function') t.after(judge);
+    else return judge();
+  });
+}
+
+/**
+ * @param {TimerState} state @param {any} handle
+ * @returns {TimerEntry}
+ */
+function noteTimer(state, handle) {
+  // D157: a runtime's own time limit is noted with no scenario: never counted.
+  const scenario = state.life.length > 0 && state.limits === 0 ? state.life[state.life.length - 1] : null;
+  /** @type {TimerEntry} */
+  const entry = { scenario, handle, ended: false, judged: false };
+  state.record.add(entry);
+  return entry;
+}
+
+/** @param {TimerState} state @param {TimerEntry} entry */
+function forgetTimer(state, entry) {
+  entry.ended = true;
+  state.record.delete(entry);
+  if (entry.handle !== null && state.byHandle.get(entry.handle) === entry) state.byHandle.delete(entry.handle);
+}
+
+/**
+ * Still pending: not fired and not cleared. A timer cleared through its
+ * number (`clearTimeout(+t)` on Node) is not found by the wrapper of the clear
+ * function; the runtime's own mark on the handle says it ended.
+ * @param {TimerState} state @param {TimerEntry} e
+ */
+function timerPending(state, e) {
+  if (e.ended) return false;
+  if (e.handle !== null && typeof e.handle === 'object' && e.handle._destroyed === true) {
+    forgetTimer(state, e);
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Give the wrapper the real function's own properties (its name, its length,
+ * Node's util.promisify.custom).
+ * @param {Function} wrapper @param {Function} real
+ */
+function sameShape(wrapper, real) {
+  for (const key of Reflect.ownKeys(real)) {
+    if (key === 'prototype' || key === 'arguments' || key === 'caller') continue;
+    const d = Object.getOwnPropertyDescriptor(real, key);
+    if (d) { try { Object.defineProperty(wrapper, key, d); } catch { /* a key the wrapper cannot take */ } }
+  }
+  return wrapper;
+}
+
+/** @param {TimerState} state */
+function installTimerWrappers(state) {
+  const g = /** @type {any} */ (globalThis);
+  const timers = /** @type {any} */ (require('node:timers'));
+  const timersAsync = /** @type {any} */ (require('node:timers/promises'));
+  /** @param {Function} real @param {boolean} repeat */
+  // step-lint: allow rest-signature -- not a step: the wrapper of a timer function passes every argument on to the real one
+  const wrapSet = (real, repeat) => sameShape(/** @this {any} */ function (/** @type {any} */ callback, /** @type {any[]} */ ...rest) {
+    // Not a function: the runtime's own answer (a throw), untouched and not noted.
+    if (typeof callback !== 'function') return Reflect.apply(real, this, [callback, ...rest]);
+    /** @type {TimerEntry | null} */
+    let entry = null;
+    const fired = repeat ? callback : /** @this {any} */ function (/** @type {any[]} */ ...args) {
+      if (entry) forgetTimer(state, entry);
+      return Reflect.apply(callback, this, args);
+    };
+    const handle = Reflect.apply(real, this, [fired, ...rest]);
+    entry = noteTimer(state, handle);
+    state.byHandle.set(handle, entry);
+    return handle;
+  }, real);
+  /** @param {Function} real */
+  const wrapClear = (real) => sameShape(/** @this {any} */ function (/** @type {any} */ handle) {
+    const entry = state.byHandle.get(handle);
+    if (entry) forgetTimer(state, entry);
+    return Reflect.apply(real, this, arguments);
+  }, real);
+  // The promise form: the promise returned is the wrapper's, settled with the
+  // real one's value or reason (an abort included, which an unhandled
+  // rejection still reports), one turn of microtasks later.
+  // DECIDED IN THE BUILD (unit 10): a promise of its own, not the real one:
+  // watching the real one with then() would mark its rejection as handled.
+  /** @param {Function} real */
+  const wrapPromise = (real) => sameShape(/** @this {any} */ async function (/** @type {any[]} */ ...args) {
+    const entry = noteTimer(state, null);
+    try {
+      return await Reflect.apply(real, this, args);
+    } finally {
+      forgetTimer(state, entry);
+    }
+  }, real);
+  // The interval of node:timers/promises: the real iterator is made at the
+  // call, as without the runner, and handed through by an iterator of the
+  // wrapper's whose next, return and throw call the real ones and answer what
+  // they answered (Bun's return() answers `{}`, which a generator's yield*
+  // would not pass through). The interval is noted at the first next() (where
+  // Node's own begins it) and forgotten when the iteration ends: a result
+  // that is done, a rejection (an abort), return() or throw().
+  /** @param {Function} real */
+  const wrapIterator = (real) => sameShape(/** @this {any} */ function (/** @type {any[]} */ ...args) {
+    const inner = Reflect.apply(real, this, args);
+    /** @type {TimerEntry | null} */
+    let entry = null;
+    let over = false;
+    const end = () => { over = true; if (entry) forgetTimer(state, entry); };
+    /** @param {'return' | 'throw'} key */
+    const closing = (key) => async (/** @type {any[]} */ ...a) => {
+      try { return await inner[key](...a); } finally { end(); }
+    };
+    // The runtime's own prototype chain, so that what the iterator inherits
+    // (Symbol.asyncDispose, which calls return()) is still there (second read of
+    // unit 10, 5.3); the own methods below shadow its next, return and throw.
+    return Object.setPrototypeOf({
+      async next(/** @type {any[]} */ ...a) {
+        if (entry === null && !over) entry = noteTimer(state, null);
+        try {
+          const r = await inner.next(...a);
+          if (r && r.done) end();
+          return r;
+        } catch (e) {
+          end();
+          throw e;
+        }
+      },
+      ...(typeof inner.return === 'function' ? { return: closing('return') } : {}),
+      ...(typeof inner.throw === 'function' ? { throw: closing('throw') } : {}),
+      [Symbol.asyncIterator]() { return this; },
+    }, Object.getPrototypeOf(inner));
+  }, real);
+  /** @type {Map<Function, Function>} */
+  const made = new Map();
+  /** @param {any} owner @param {string} key @param {(f: Function) => Function} wrap */
+  const replace = (owner, key, wrap) => {
+    const real = owner?.[key];
+    if (typeof real !== 'function') return;
+    if (!made.has(real)) made.set(real, wrap(real));
+    owner[key] = made.get(real);
+  };
+  replace(timersAsync, 'setTimeout', wrapPromise);
+  replace(timersAsync, 'setInterval', wrapIterator);
+  for (const owner of [g, timers]) {
+    replace(owner, 'setTimeout', (f) => wrapSet(f, false));
+    replace(owner, 'setInterval', (f) => wrapSet(f, true));
+    replace(owner, 'clearTimeout', wrapClear);
+    replace(owner, 'clearInterval', wrapClear);
+  }
+  // D157, Bun (measured, 1.4.4): a socket's time limit is made through the
+  // global setTimeout, once, inside net.Socket.prototype.setTimeout (node:net),
+  // and re-armed with refresh(); an http request's limit goes through it too.
+  // A timer made during that call is the socket's limit: noted, never counted.
+  // Node and Deno make it through their own timers, which the wrapper never
+  // sees; AbortSignal.timeout and a child process's limit do not reach the
+  // wrapper on any of the three (measured).
+  // DECIDED IN THE BUILD (unit 10): wrapped on Bun only, where it is needed.
+  const socketProto = isBun ? /** @type {any} */ (require('node:net')).Socket?.prototype : null;
+  const realSocketTimeout = socketProto?.setTimeout;
+  if (typeof realSocketTimeout === 'function') {
+    socketProto.setTimeout = sameShape(/** @this {any} */ function () {
+      state.limits += 1;
+      try { return Reflect.apply(realSocketTimeout, this, arguments); } finally { state.limits -= 1; }
+    }, realSocketTimeout);
+  }
+  // util.promisify(setTimeout) on Node: the promise form, wrapped.
+  const custom = util.promisify.custom;
+  for (const f of new Set([g.setTimeout, timers.setTimeout])) {
+    const d = typeof f === 'function' ? Object.getOwnPropertyDescriptor(f, custom) : undefined;
+    // An accessor (Deno) is left as it is: util.promisify(setTimeout) there is
+    // a copy the wrapper does not see.
+    if (d && 'value' in d && made.has(d.value)) Object.defineProperty(f, custom, { ...d, value: made.get(d.value) });
+  }
+  try { require('node:module').syncBuiltinESMExports(); } catch { /* a runtime without it: see above */ }
+}
+
+// Unit 10: taken from the record of timers, which holds the functions as they
+// were before any copy of the runner wrapped them (see installTimerWrappers).
+const realSetTimeout = timerState.real.setTimeout;
+const realSetImmediate = require('node:timers').setImmediate;
+/** One turn of the event loop: the timers due now, then the immediates. @returns {Promise<void>} */
+function settleOneTurn() {
+  return new Promise((r) => { realSetTimeout(r, 0); }).then(() => new Promise((r) => { realSetImmediate(r); }));
+}
 
 // One live claim per manifest path per process: two runFeatures calls whose
 // manifests share one path would silently overwrite each other's account —
@@ -2177,7 +5906,14 @@ function writeShardFile(runDir, kind, identity, body) {
 
 /**
  * @typedef {{ runnable: number, invoked: number, held: number, heldInvoked: number,
- *   failed: boolean, scenarios: string[], onInvoke?: () => void }} FilterProbe
+ *   unregistered: number, unregisteredInvoked: number, unregisteredTitles: string[],
+ *   failed: boolean, scenarios: string[], onInvoke?: () => void,
+ *   unmet: { needs: string[] }[], skippedByTag: number,
+ *   inRegister?: (parsed: ParsedFeature, sc: Scenario) => boolean }} FilterProbe
+ * `held` counts every placeholder (a scenario with no step code); `heldInvoked`
+ * those that ran. `unregistered` and `unregisteredInvoked` count the ones the
+ * debt register does not list (`inRegister` says which: supplied by
+ * runFeatures; without it every placeholder counts as held).
  */
 
 /**
@@ -2216,6 +5952,42 @@ function nameFilterConflict(argv) {
 }
 
 /**
+ * D32's reason, in words true for one scenario or for several matched together
+ * (a filter can match an unbound scenario and a held one at once). Shared with
+ * the vitest reporter.
+ */
+const NO_STEP_CODE = 'a scenario it matched has no step code and is in no debt register';
+
+/**
+ * The `all-unmet` line (D48, part A2 row 19), or null. Nothing ran in this call
+ * and at least one scenario is unmet: either the call holds no runnable body
+ * (every scenario is unmet, or unmet beside @skip and held ones), or a name
+ * filter left only unmet ones. DECIDED IN THE BUILD (unit 12): the runner
+ * cannot see which tests a filter reached (a skipped test's body never runs on
+ * any runtime), so when a filter ran nothing and the call holds unmet
+ * scenarios, the line is this one, not the older filter line; the older line
+ * stands where no scenario is unmet. A filter that reached nothing at all, in
+ * a directory that also holds unmet scenarios, is read as having reached them.
+ * @param {FilterProbe} probe @param {string} dir @param {string[] | null} argv
+ * @returns {string | null}
+ */
+function allUnmetLine(probe, dir, argv) {
+  if (probe.unmet.length === 0) return null;
+  const filtered = probe.runnable > 0;
+  /** @type {string | null} */
+  let filter = null;
+  if (filtered && argv) {
+    const names = flagValues(argv, '--test-name-pattern');
+    if (names.length > 0) filter = quoteList(names);
+    else if (flagValues(argv, '--test-skip-pattern').length === 0) return null; // nothing ran for another cause
+  }
+  const needs = [...new Set(probe.unmet.flatMap((u) => u.needs))];
+  const text = REFUSAL_NAMES['all-unmet'].message?.({ dir, filter, filtered, count: probe.unmet.length, needs,
+    restSkipped: probe.skippedByTag + probe.held > 0 || probe.runnable > 0 });
+  return `gherkin-node-test: error[all-unmet]: ${text}`;
+}
+
+/**
  * The refusal line for a run that invoked no scenario body, or null when the
  * guard does not apply.
  * @param {FilterProbe} probe @param {string} dir @param {string[] | null} argv
@@ -2223,7 +5995,20 @@ function nameFilterConflict(argv) {
  * @returns {string | null}
  */
 function filterRefusal(probe, dir, argv) {
-  if (probe.failed || probe.runnable === 0 || probe.invoked > 0) return null;
+  if (probe.failed || probe.invoked > 0) return null;
+  // A directory with no runnable body is left alone (every scenario held or
+  // @skip), except one that holds a scenario with no step code that no register
+  // lists: unfiltered, the runner's own check of that directory is red, and a
+  // filter has hidden the check (D32). The count is of those registered, not of
+  // those that ran: on Deno and Bun a placeholder's body never runs.
+  // D48: nothing ran and some scenario is unmet: never green, and the line
+  // names the needs. It replaces the older filter line in this case only.
+  // Second read, F4.1: a scenario with no step code that the filter reached is observed (its todo body ran);
+  // D32 says it is the one to fix, so it outranks the line about unmet scenarios the filter may not have reached.
+  const unmetLine = probe.unregisteredInvoked > 0 && probe.unmet.length > 0 && argv && flagValues(argv, '--test-name-pattern').length > 0
+    ? null : allUnmetLine(probe, dir, argv);
+  if (unmetLine) return unmetLine;
+  if (probe.runnable === 0 && probe.unregistered === 0) return null;
   const where = JSON.stringify(dir);
   const advice = 'if it names a scenario of another test file, run that file with the filter';
   if (!argv) return `gherkin-node-test: a name filter ran no scenario in ${where}; ${advice}`;
@@ -2240,6 +6025,13 @@ function filterRefusal(probe, dir, argv) {
   // Unbound placeholders run on node even when filtered to (todo bodies
   // always execute there), so a match is observed, not re-derived from the
   // pattern: held ran and no runnable body did.
+  // D32: a placeholder the register does not list has no step code and is in
+  // no register; that is the reason, and it outranks the register's line even
+  // beside held ones (it is the one to fix).
+  if (probe.unregisteredInvoked > 0) {
+    return `gherkin-node-test: the filter ${quoteList(names)} matched no runnable scenario in ${where}; `
+      + `${NO_STEP_CODE}, so nothing ran — write the step code, or list the scenario in the register`;
+  }
   if (probe.heldInvoked > 0) {
     return `gherkin-node-test: the filter ${quoteList(names)} matched no runnable scenario, only wip-held ones, in ${where}; nothing ran`;
   }
@@ -2266,6 +6058,81 @@ function installFilterGuard(probe, dir) {
     if (!line) return;
     console.error(line);
     throw new Error('no scenario ran: the run is red (see the gherkin-node-test line above)');
+  });
+}
+
+/**
+ * What the cross-file name check reads of one feature file: the file, the
+ * feature name and the line of its `Feature:` header, and each scenario's
+ * title, full test name and line (an outline's rows keep the outline's line).
+ * @typedef {{ file: string, feature: string, featureLine: number,
+ *   tests: { title: string, name: string, line: number }[] }} NameFacts
+ */
+
+/**
+ * The facts of one parsed feature, for nameCollision.
+ * @param {ParsedFeature} parsed @returns {NameFacts}
+ */
+function nameFacts(parsed) {
+  return { file: path.resolve(parsed.file), feature: parsed.feature, featureLine: parsed.featureLine,
+    tests: parsed.scenarios.map((sc) => ({ title: sc.name, name: `${parsed.feature} :: ${sc.name}`, line: sc.line })) };
+}
+
+/**
+ * The one cross-file naming refusal of a directory, or null (D96, D145). Two
+ * files that declare one feature name are `duplicate-feature-name`; two
+ * scenarios of different files that would get one test name, though their
+ * feature names differ, are `duplicate-test-name`. A title used twice in one
+ * file is the older `duplicate-title` rule, not this one. Files are taken in
+ * code-point order of their path, so the first of a pair is the same on every
+ * runtime; the refusal's place is the first, and `other` the second. Outline
+ * rows count by their expanded test names ("<outline title> [n]"), at the
+ * outline's line. Pure: raises nothing, records nothing.
+ * @param {NameFacts[]} facts
+ * @returns {{ name: 'duplicate-feature-name' | 'duplicate-test-name', place: Place, detail: any } | null}
+ */
+function nameCollision(facts) {
+  const sorted = [...facts].sort((a, b) => compareCodePoints(a.file, b.file));
+  /** @type {Map<string, NameFacts>} */
+  const byFeature = new Map();
+  for (const f of sorted) {
+    const first = byFeature.get(f.feature);
+    if (!first) { byFeature.set(f.feature, f); continue; }
+    return { name: 'duplicate-feature-name', place: featurePlace(first.file, first.featureLine),
+      detail: { name: f.feature, other: featurePlace(f.file, f.featureLine) } };
+  }
+  /** @type {Map<string, { f: NameFacts, t: NameFacts['tests'][number] }>} */
+  const byTest = new Map();
+  for (const f of sorted) {
+    for (const t of f.tests) {
+      const first = byTest.get(t.name);
+      if (!first) { byTest.set(t.name, { f, t }); continue; }
+      if (first.f.file === f.file) continue; // one file: the duplicate-title rule
+      return { name: 'duplicate-test-name', place: featurePlace(first.f.file, first.t.line),
+        detail: { title: first.t.title, testName: t.name, other: featurePlace(f.file, t.line), otherTitle: t.title } };
+    }
+  }
+  return null;
+}
+
+/**
+ * Deliver a named refusal raised while a test file loads (D148, restating
+ * D9): register one failing test of the runner's own, titled
+ * `refused: <name>`, whose failure is the refusal itself; runFeatures then
+ * raises the refusal on out of the test file, so nothing of the file after
+ * the refused definition runs. Where the error leaves the file, Node, Bun and
+ * vitest discard the file's registered tests and show the refusal as the
+ * failed test file; Deno swallows such an error, and the registered test
+ * shows it there. The record (see `refuse`) keeps the run red whatever the
+ * user's code does with the error. One refusal per call, the first (D61).
+ * @param {Error} err a refusal (see refusalNames)
+ * @param {typeof registerTest} register
+ */
+function refusedAtLoad(err, register) {
+  const entry = refusalsRaised.find((e) => e.err === err);
+  register(`refused: ${refusalNames.get(err)}`, {}, () => {
+    if (entry) entry.shown = true;
+    throw err;
   });
 }
 
@@ -2349,7 +6216,7 @@ function installFilterGuard(probe, dir) {
  * call with `only` registers one failing test saying so — native node, bun
  * and Deno runs do not support `only`.
  *
- * @param {{ wip?: Iterable<WipEntry>, manifest?: string, only?: readonly string[] }} [opts] features
+ * @param {{ wip?: Iterable<WipEntry>, manifest?: string, only?: readonly string[], needs?: readonly any[], everyNeedMet?: true }} [opts] features
  *   (or scenarios) still bootstrapping (TODO allowed); run-manifest output
  *   path; the feature basenames this call runs (a shard)
  * @param {typeof registerTest} [register] test-registration hook; supplied by
@@ -2496,28 +6363,139 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
   // call registers goes through `reg`, so a real failure is seen before the
   // guard could speak. A declared-debt todo placeholder never counts as one.
   /** @type {FilterProbe} */
-  const probe = { runnable: 0, invoked: 0, held: 0, heldInvoked: 0, failed: false, scenarios: [] };
+  const probe = { runnable: 0, invoked: 0, held: 0, heldInvoked: 0, unregistered: 0, unregisteredInvoked: 0, unregisteredTitles: [],
+    failed: false, scenarios: [], unmet: [], skippedByTag: 0,
+    // Is this scenario's feature, or this scenario, listed in the debt register?
+    inRegister: (parsed, sc) => {
+      const base = featureBase(parsed.file);
+      if (wip.has(base)) return true;
+      const titles = wipScenarios.get(base);
+      if (!titles) return false;
+      const outline = parsed.outlines.find((o) => o.line === sc.line);
+      return titles.has(outline ? outline.name : sc.name);
+    } };
   const rawRegister = register;
   /** @type {typeof registerTest} */
   const tracked = (title, opts, fn) => rawRegister(title, opts, opts.todo ? fn : async () => {
     try { await fn(); } catch (e) { probe.failed = true; throw e; }
   });
+  if (ownRunners.has(rawRegister)) ownRunners.add(tracked);
   if (native) register = tracked;
 
   // Validate and parse EVERYTHING before registering any test: a bad definer
   // or an unparseable feature must fail at load, before half a suite exists.
-  const features = files.filter((file) => !only || only.includes(featureBase(file))).map((file) => {
-    const base = featureBase(file);
-    const featureFile = path.join(dir, file);
-    const definer = definers[base];
-    if (definer !== undefined && typeof definer !== 'function') {
-      throw new TypeError(`definer for "${base}" must be a function, got ${typeof definer}`);
+  // A named refusal raised here (a definer's define, D148) is delivered by
+  // refusedAtLoad and raised on; every other throw propagates as before.
+  /** @type {{ base: string, parsed: ParsedFeature, registry: StepRegistry<any> }[]} */
+  let features = [];
+  const recordedBefore = refusalsRaised.length;
+  /** @type {Error | null} */
+  let refused = null;
+  const calledAt = callerPlace();
+  /** @type {Map<string, any>} */
+  let declaredNeeds = new Map();
+  try {
+    // A3, A4: the declarations of this call, judged before any definer runs.
+    declaredNeeds = readNeedOptions(opts, calledAt);
+    for (const file of files.filter((f) => !only || only.includes(featureBase(f)))) {
+      const base = featureBase(file);
+      const featureFile = path.join(dir, file);
+      const definer = definers[base];
+      if (definer !== undefined && typeof definer !== 'function') {
+        throw new TypeError(`definer for "${base}" must be a function, got ${typeof definer}`);
+      }
+      const registry = new StepRegistry();
+      if (definer) definer(registry);
+      // D61: one refusal per run, the first. A definer that caught its
+      // refusal stops the call here; no later definer runs.
+      if (refusalsRaised.length > recordedBefore) break;
+      const parsed = parseFeatureOrRefuse(readFeatureText(featureFile), featureFile);
+      judgeNeedTags(parsed, declaredNeeds, dir);
+      features.push({ base, parsed, registry });
     }
-    const registry = new StepRegistry();
-    if (definer) definer(registry);
-    const parsed = parseFeature(fs.readFileSync(featureFile, 'utf8'), featureFile);
-    return { base, parsed, registry };
-  });
+    // D77: a host said to have everything, and a declared need whose check
+    // answered no. Judged at load for every call that passes `needs`, after
+    // the tags (the first refusal of a call is the one, D61). Under vitest
+    // sharding each shard that passes the list judges it on its own: declared
+    // as a limit in the hand-over (the directory as a whole is the reporter's).
+    // UNIT 12 (D77, D53): under the vitest reporter a shard (`only`) leaves the
+    // judgement to the reporter, which names it once for the directory as a
+    // whole (its claim carries the lacking declarations); without the
+    // reporter, or in a whole-directory call, it is judged here at load.
+    if (opts.everyNeedMet === true && !shard && refusalsRaised.length === recordedBefore) {
+      for (const d of declaredNeeds.values()) {
+        if (d.answer === false) refuse('host-lacks-need', d.place, { name: d.name, via: d.via });
+      }
+    }
+    // D96, D145: the refusal is across files, so it is judged here, where the
+    // directory's parsed features are in hand. A shard runs only some of the
+    // files, but reads the names of every file of its directory (below), so
+    // each shard of a refused folder is refused at load on its own, whatever
+    // slice of the run it lands in, and nothing of the folder runs.
+    if (refusalsRaised.length === recordedBefore) {
+      const facts = features.map((f) => nameFacts(f.parsed));
+      if (only) {
+        // The files this shard does not run are read for their names only. A
+        // fault in one of them is the business of the shard that runs it: a file
+        // that cannot be read, does not parse, or is refused by the parser
+        // through the frame is passed over here, and a refusal it recorded is
+        // taken off the record (and marked shown, so its guards stand down), so
+        // that exactly one shard, the one that runs the file, refuses it.
+        for (const file of files.filter((f) => !only.includes(featureBase(f)))) {
+          const at = path.join(dir, file);
+          let text;
+          try {
+            // D149: bytes that are not UTF-8 are the refusal of the shard that runs the file.
+            const read = decodeFeature(fs.readFileSync(at));
+            if ('bad' in read) continue;
+            text = read.text;
+          } catch { continue; }
+          const mark = refusalsRaised.length;
+          try {
+            facts.push(nameFacts(parseFeature(text, at)));
+          } catch (e) {
+            if (e instanceof GherkinSyntaxError) continue;
+            if (e instanceof Error && refusalNames.has(e)) {
+              for (const r of refusalsRaised.splice(mark)) r.shown = true;
+              continue;
+            }
+            throw e;
+          }
+        }
+      }
+      const c = nameCollision(facts);
+      if (c) refuse(c.name, c.place, c.detail);
+    }
+  } catch (e) {
+    if (!(e instanceof Error) || !refusalNames.has(e)) throw e;
+    refused = e;
+  }
+  // The record, not the throw: a definer that caught its refusal is refused
+  // all the same (the first refusal of this call, D61).
+  refused = refusalsRaised[recordedBefore]?.err ?? refused;
+  if (refused) {
+    if (native) filesWithRunFeatures.add(testFile.key);
+    // D61: a refusal the same definer raised after catching the first is
+    // folded under the first, which this call delivers and raises.
+    for (const later of refusalsRaised.slice(recordedBefore)) if (later.err !== refused) later.shown = true;
+    refusedAtLoad(refused, rawRegister);
+    // D148: raised on out of the test file, so nothing of the file after the
+    // refused definition runs.
+    throw refused;
+  }
+  // D132: a file under the manifest's pending name that is not the runner's
+  // is refused when the run starts, and never touched. Judged after the
+  // definers, so a refused definition is the one refusal of the call (D61).
+  if (opts.manifest) {
+    try {
+      refuseForeignPending(realManifestPath(opts.manifest));
+    } catch (e) {
+      if (!(e instanceof Error) || !refusalNames.has(e)) throw e;
+      if (native) filesWithRunFeatures.add(testFile.key);
+      refusedAtLoad(e, rawRegister);
+      throw e;
+    }
+  }
 
   // The file's one-call slot is consumed HERE, after validation — a call that
   // threw its documented load-time error (bad definer, unparseable feature)
@@ -2550,15 +6528,33 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
   const ownSkips = [];
   /** @type {string[]} */
   const heldTitles = [];
+  // Unit 11, D164: a whole call on Bun that asks for a manifest hands it to the Bun check (see bunCheckRun), whatever
+  // runner is bound (Bun's own, a stub, a wrapper): without the check it is red with `no-bun-check` and places nothing.
+  const bunCheck = isBun && opts.manifest && !only && !wholeRun && !endOfFileHooks.has(rawRegister) ? bunCheckRun() : null;
+  const bunClaiming = bunCheck?.accepted && !bunCheck.accepted.partial ? bunCheck.accepted : null;
+  /** @type {string[]} every test title this call registers, for its claim */
+  const bunTitles = [];
+  if (bunClaiming) {
+    const inner = register;
+    /** @type {typeof registerTest} */
+    register = (title, o, fn) => {
+      bunTitles.push(title);
+      return inner(title, o, fn);
+    };
+  }
   if (live) {
     const inner = register;
     /** @type {typeof registerTest} */
     register = (title, o, fn) => {
       titles.push(title);
       if (o.skip) ownSkips.push(title);
-      if (o.todo) heldTitles.push(title); // an unbound placeholder, held by the wip register
+      if (o.todo) heldTitles.push(title); // an unbound placeholder (held, or with no register listing: see probe.unregisteredTitles)
       return inner(title, o, fn);
     };
+    // Unit 10: the vitest entry's end hook goes with the wrapper, so that
+    // runFeature arms the judging of pending timers (armTimerJudge).
+    const end = endOfFileHooks.get(inner);
+    if (end) endOfFileHooks.set(register, end);
     probe.onInvoke = () => {
       probe.onInvoke = undefined;
       writeShardFile(live.runDir, 'invoked', liveIdentity, {});
@@ -2601,16 +6597,68 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
       });
     } else {
       manifestClaims.set(manifest, { identity, dir });
-      recorder = createManifestWriter(manifest);
+      if (wholeRun) {
+        // D28 under vitest with the reporter: the reporter places the manifest
+        // of a whole-directory call too, after it has seen the run's unhandled
+        // errors, which a listener in the worker cannot see without making
+        // vitest drop its own report (V2). The worker hands over its rows as a
+        // part, as a shard does; a re-invoked body withdraws it (D30).
+        const manifestPath = path.resolve(manifest);
+        const partIdentity = [realDir, manifestPath, wholeRun.testFile, wholeRun.project, null];
+        const body = { dir: realDir, manifest: manifestPath, testFile: wholeRun.testFile,
+          project: wholeRun.project, features: bases, whole: true };
+        /** @type {string | null} */
+        let partFile = null;
+        recorder = createManifestWriter(manifest, (rows) => {
+          partFile = writeShardFile(wholeRun.runDir, 'parts', partIdentity, { ...body, rows });
+        }, () => {
+          if (partFile) fs.rmSync(partFile, { force: true });
+          writeShardFile(wholeRun.runDir, 'poison', partIdentity, body);
+        }, (w, r) => {
+          // Unit 13: which scenarios recorded an outcome, as a shard's call writes it: the reporter judges a test file
+          // that skipped a scenario of a whole-directory call (`untagged-skip`) from it.
+          writeShardFile(wholeRun.runDir, 'recorded', partIdentity, { ...body, wrapped: w, recorded: r });
+        });
+      } else {
+        // D30: on a host runner with an end-of-file hook (the vitest entry), the
+        // manifest is placed at the end of the test file, after any retries.
+        const testPath = String(/** @type {any} */ (globalThis).Bun?.main ?? '');
+        recorder = createManifestWriter(manifest, undefined, undefined, undefined, endOfFileHooks.get(rawRegister),
+          new Set(features.map((f) => f.registry)),
+          bunCheck ? { check: bunCheck, claimId: bunClaimId(testPath, realManifestPath(manifest)) } : null);
+      }
     }
   }
 
+  // D162 (unit 13b): a call that asked for no manifest is judged for a scenario the test file skips, as one that asked
+  // for it: the same recorder, which counts and writes nothing (judgeOnly). Under the vitest reporter (a shard or a
+  // whole call) it only hands over which scenarios recorded an outcome; the reporter judges.
+  if (!opts.manifest && !recorder) {
+    // Second read of unit 13b, 3.1: on Bun, through the check, a call with no manifest that finds its test file skipped a
+    // scenario says so to the check (a `skips` record), so that its failing end hook is not read as stray work of another
+    // file and no manifest of the run is placed. Nothing is written unless the file skipped.
+    const skipCheck = isBun && !only && !wholeRun && !endOfFileHooks.has(rawRegister) ? bunCheckRun() : null;
+    const skipFolder = skipCheck?.accepted && !skipCheck.accepted.partial ? skipCheck.accepted.folder : null;
+    const identity = [realDir, null, live ? live.testFile : null, live ? live.project : null, only ? [...only].sort().join('\u0000') : null];
+    recorder = createManifestWriter(/** @type {any} */ (null), live ? () => {} : undefined, undefined,
+      live ? (w, r) => { writeShardFile(live.runDir, 'recorded', identity, { dir: realDir, manifest: null, testFile: live.testFile, project: live.project, wrapped: w, recorded: r }); } : undefined,
+      live ? undefined : endOfFileHooks.get(rawRegister), undefined, null,
+      skipFolder ? () => {
+        const testPath = String(/** @type {any} */ (globalThis).Bun?.main ?? '');
+        writeRunRecord(path.join(skipFolder, 'skips', `${bunClaimId(testPath, `skips:${realDir}`)}.json`), { testFile: testPath });
+      } : null);
+  }
+
+  // The call's own checks: with a manifest, the recorder counts them, so that
+  // only a run that ran them all places (see ManifestRecorder.check).
+  /** @param {string} title @param {() => any} fn */
+  const checkTest = (title, fn) => register(title, {}, recorder ? recorder.check(fn, title) : fn);
   const wipOrphans = () => {
     const wipOrphaned = [...wip, ...wipScenarios.keys()].filter((k) => !bases.includes(k));
     assert.deepStrictEqual(wipOrphaned, [], `wip entries with no matching .feature in ${dir}: ${wipOrphaned.join(', ')}`);
   };
   if (only) {
-    register('only names and step definers map to feature files this call runs', {}, () => {
+    checkTest('only names and step definers map to feature files this call runs', () => {
       const missing = only.filter((k) => !bases.includes(k));
       assert.deepStrictEqual(missing, [], `only names with no matching .feature in ${dir}: ${missing.join(', ')}`);
       const stray = Object.keys(definers).filter((k) => !only.includes(k));
@@ -2621,21 +6669,52 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
     // once per run, not once per shard: only the shard that runs the first
     // feature file (sorted) registers it. A wip entry for a feature that
     // exists but belongs to another shard is that shard's business.
-    if (only.includes(bases[0])) register('wip entries map only to existing feature files', {}, wipOrphans);
+    if (only.includes(bases[0])) checkTest('wip entries map only to existing feature files', wipOrphans);
   } else {
-    register('step definers and wip entries map only to existing feature files', {}, () => {
+    checkTest('step definers and wip entries map only to existing feature files', () => {
       const orphaned = Object.keys(definers).filter((k) => !bases.includes(k));
       assert.deepStrictEqual(orphaned, [], `definers with no matching .feature in ${dir}: ${orphaned.join(', ')}`);
       wipOrphans();
     });
   }
 
+  // D139, D53: a declared need that no tag of this call names. Judged in a call
+  // that runs the whole directory, as one of its checks, so that only a run that
+  // ran every check is judged: a name filter skips this test and is never red
+  // for it. A shard (`only`) never judges it: the directory as a whole is the
+  // reporter's to judge (see the hand-over: not built for vitest shards yet).
+  if (!only && declaredNeeds.size > 0) {
+    checkTest('host needs: every declared need is used', () => {
+      const used = usedNeedNames(features);
+      for (const d of declaredNeeds.values()) {
+        if (used.has(d.name)) continue;
+        const before = refusalsRaised.length;
+        try {
+          refuse('unused-need', d.place, { name: d.name, dir, via: d.via }, features[0].registry); // on record, owned by this call (D152): the manifest is withheld (D21, review F2)
+        } catch (e) {
+          // this test shows it: the refusal guards must not show it again (second read, F1.1)
+          for (const r of refusalsRaised.slice(before)) r.shown = true;
+          throw e;
+        }
+      }
+    });
+  }
+  const unmetReport = () => {
+    // A7: the line of each scenario this host cannot run, printed when the run
+    // reaches this check (a printed load-time line is lost on vitest).
+    // Under the vitest reporter the lines travel in the claims and the reporter prints them once.
+    if (!live && needCtx.lines.length > 0) console.error(needCtx.lines.join('\n'));
+  };
+
+  /** @type {{ declared: Map<string, any>, lines: string[] }} */
+  const needCtx = { declared: declaredNeeds, lines: [] };
+  if (declaredNeeds.size > 0) checkTest('host needs: the scenarios this host could not run are reported', unmetReport);
   for (const { base, parsed, registry } of features) {
     const titles = wipScenarios.get(base);
     const mode = wip.has(base) ? 'unambiguous'
       : titles ? 'complete outside wip and unambiguous'
         : 'complete and unambiguous';
-    register(`${base} :: step definitions are ${mode}`, {}, () => {
+    checkTest(`${base} :: step definitions are ${mode}`, () => {
       const allSteps = [...parsed.background, ...parsed.scenarios.flatMap((s) => s.steps)];
       const ambiguous = allSteps
         .filter((s) => registry.steps.filter((d) => s.text.match(d.re)).length > 1)
@@ -2687,14 +6766,25 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
         + stale.map((t) => `'${t}'`).join(', '));
     });
 
-    runFeature(parsed, registry, register, recorder, native || live ? probe : null);
+    runFeature(parsed, registry, register, recorder, probe, needCtx);
+  }
+  // D48 (review of unit 12, F4): on a bound runner without the reporter nothing sees the end of the
+  // file, so a call that registered no runnable scenario and holds an unmet one fails by its own
+  // check, at once: no filter can make such a call run anything.
+  if (!native && !live && probe.runnable === 0 && probe.unmet.length > 0) {
+    checkTest('host needs: some scenario ran', () => { throw new Error((allUnmetLine(probe, dir, null) ?? 'all-unmet').replace(/^gherkin-node-test: /, '')); });
   }
   if (live) {
     // The reporter's filter guard (per RUN, see vitest-reporter.mjs): how many
     // runnable scenario bodies this call registered (counted exactly as the
     // native probe counts them), and the file that says one was invoked.
     writeShardFile(live.runDir, 'calls', liveIdentity, { dir: realDir, testFile: live.testFile,
-      project: live.project, runnable: probe.runnable, held: probe.held, titles, heldTitles });
+      project: live.project, runnable: probe.runnable, held: probe.held, titles,
+      // unit 12: the scenarios this host could not run, and the needs they name (the reporter's all-unmet)
+      unmet: probe.unmet.length, skippedByTag: probe.skippedByTag, unmetNeeds: [...new Set(probe.unmet.flatMap((u) => u.needs))],
+      // held: listed in the register; unregistered: no step code and in no register (D32)
+      heldTitles: heldTitles.filter((t) => !probe.unregisteredTitles.includes(t)),
+      unregisteredTitles: probe.unregisteredTitles });
     // The reporter's view of this call: one claim per feature it runs (a
     // whole-directory call claims the directory itself, feature: null). Each
     // claim carries the call's whole debt register (normalized, sorted), so the
@@ -2708,23 +6798,71 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
       ...[...wipScenarios].map(([f, t]) => JSON.stringify({ feature: f, scenarios: [...t].sort() })),
     ].sort();
     for (const feature of only ? features.map((f) => f.base) : [null]) {
-      writeShardFile(live.runDir, 'claims', [realDir, feature, live.testFile, live.project], {
+      writeShardFile(live.runDir, 'claims', [realDir, feature, live.testFile, live.project, manifestPath], {
+        // second read of unit 13b, 3.2 (b): the manifest path is part of the identity, so a call with none beside one that
+        // asks for it does not overwrite its claim.
         dir: realDir, spelled: path.resolve(dir), feature, testFile: live.testFile,
         project: live.project, manifest: manifestPath, wip: wipList, ownSkips,
+        // unit 12 (D53, D77): what the reporter judges for the directory as a whole, and the A7 lines it prints
+        needs: { declared: [...declaredNeeds.values()].map((d) => ({ name: d.name, place: d.place, via: d.via, lacking: d.answer === false })),
+          used: [...usedNeedNames(features)].sort(), everyNeedMet: opts.everyNeedMet === true, lines: needCtx.lines },
         // the call's scenario tests, and every other test it registered (its checks)
         scenarios: probe.scenarios, checks: titles.filter((t) => !probe.scenarios.includes(t)),
+        // unit 13 (D39): where each scenario test is in its feature file, for `untagged-skip`
+        places: recorder ? recorder.places() : {},
       });
     }
   }
-  // Every row source is now known. If nothing is left pending (every scenario
-  // was @skip/@todo/unbound), this is also the write.
+  // Unit 11: the claim, written while the test file loads, so that a file whose
+  // run ends before its pending file is written is still known to the check
+  // (part A2 row 18, the check's wording): which manifest, which test file,
+  // which scenario tests (with the row each records) and which checks of the
+  // call. Only a call that owns its manifest (no other call of the process
+  // claimed the path) has a recorder and so a claim.
+  if (bunClaiming && recorder && opts.manifest) {
+    const testPath = String(/** @type {any} */ (globalThis).Bun?.main ?? '');
+    const m = realManifestPath(opts.manifest);
+    const base = path.dirname(path.resolve(opts.manifest));
+    const scenarios = features.flatMap(({ parsed }) => parsed.scenarios.map((sc) => ({
+      test: `${parsed.feature} :: ${sc.name}`,
+      file: path.relative(base, path.resolve(parsed.file)).split(path.sep).join('/'),
+      title: sc.name,
+    })));
+    const scenarioTests = new Set(scenarios.map((s) => s.test));
+    writeRunRecord(path.join(bunClaiming.folder, 'claims', `${bunClaimId(testPath, m)}.json`), {
+      testFile: testPath, manifest: m, dir: realDir, features: features.map((f) => f.parsed.feature),
+      scenarios, checks: bunTitles.filter((t) => !scenarioTests.has(t)),
+    });
+  }
+  // D165: every scenario of the call is unmet on this host: the run is red (all-unmet) and places no manifest.
+  if (probe.runnable === 0 && probe.unmet.length > 0) recorder?.withholdAllUnmet();
+  // Every row source is now known. A call registers at least two checks of its
+  // own, so this never places: the last scenario or check to run does.
   recorder?.done();
 }
 
 module.exports = {
   parseFeature, lintFeature, lintStepDefinitionSource, StepRegistry, executeSteps,
-  runFeature, runFeatureFile, runFeatures,
+  runFeature, runFeatureFile, runFeatures, need,
   bindRunner, DataTable, buildSnippet, GherkinSyntaxError,
+  // Internal: the vitest entry hands in vitest's afterAll for its test function (D30). Not public API.
+  adapterEndOfFile: (/** @type {Function} */ testFn, /** @type {(fn: () => any) => void} */ hook) => {
+    endOfFileByTest.set(testFn, hook);
+  },
   // Internal: the reporter's half of the sharding protocol. Not public API.
-  shardProtocol: { SHARD_ENV, SHARD_KINDS, manifestText, testFileKey },
+  shardProtocol: { SHARD_ENV, SHARD_KINDS, manifestText, testFileKey, NO_STEP_CODE },
+  // Internal: the named-refusal frame, for the runner's own tests. Not public API.
+  refusalFrame: { REFUSAL_NAMES, refuse, refusalText, featurePlace, callerPlace, sameFile, failureFirstLine },
+  // The placing sequence (D62, D132), for the vitest reporter, the Bun check
+  // (unit 11) and the tests.
+  manifestFiles: { placeManifest, writePending, placeFromPending, pendingPath, pendingText, pendingState,
+    realManifestPath, PENDING_SUFFIX, PENDING_MARK },
+  // Internal: the Bun check's half in the runner (unit 11), for bun-check.js and the tests. Not public API.
+  bunCheck: { BUN_RUN_ENV, BUN_CHECK_MARK, bunCheckRun, bunFailureMessage },
+  // Internal: the fixed list of refused characters, for the runner's own tests and the case tables. Not public API.
+  refusedCharacters: { REFUSED_CHARACTERS, findRefusedCharacter, findInvalidUtf8, decodeFeature },
+  // Internal: the record of timers (unit 10), for the runner's own tests. Not public API.
+  timerRecord: { state: timerState, inScenarioLife, timerPending },
+  // Internal: how the guard reads a handler's source, for the runner's own tests. Not public API.
+  handlerReading: { signatureOfSource },
 };

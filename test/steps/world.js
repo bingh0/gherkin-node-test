@@ -117,6 +117,108 @@ class SubRun {
 }
 
 /**
+ * Marks for a child Bun process as a check would make them, and the check's placing afterwards (see ChildRun.run).
+ * Sets GNT_BUN_RUN in `env`. `finish` places, for every claim whose runner wrote its pending file and said so
+ * (outcome `pending`), the manifest from that pending file (placeFromPending), as the check does when everything
+ * agrees; it joins nothing with Bun's report. A claim the runner withheld places nothing. The folder is removed.
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {{ preload: string, finish: () => void }}
+ */
+function bunStandIn(env) {
+  const os = require('node:os');
+  const crypto = require('node:crypto');
+  const { BUN_RUN_ENV, BUN_CHECK_MARK } = /** @type {any} */ (require('../../index.js')).bunCheck;
+  const { pendingPath, placeFromPending, PENDING_MARK } = /** @type {any} */ (require('../../index.js')).manifestFiles;
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), `gnt-bun-standin-${process.pid}-`));
+  const runId = crypto.randomUUID();
+  const value = `${runId}:${folder}`;
+  for (const sub of ['claims', 'outcomes', 'skips']) fs.mkdirSync(path.join(folder, sub));
+  const preload = path.join(folder, 'run.preload.js');
+  fs.writeFileSync(preload, `globalThis[Symbol.for(${JSON.stringify(BUN_CHECK_MARK.description)})] = Object.freeze({ value: ${JSON.stringify(value)}, `
+    + `announced: process.env[${JSON.stringify(BUN_RUN_ENV)}] === ${JSON.stringify(value)}, partial: false });\n`);
+  env[BUN_RUN_ENV] = value;
+  return { preload, finish: () => {
+    try {
+      for (const f of fs.readdirSync(path.join(folder, 'claims')).filter((n) => n.endsWith('.json'))) {
+        const claim = JSON.parse(fs.readFileSync(path.join(folder, 'claims', f), 'utf8'));
+        const outcomeFile = path.join(folder, 'outcomes', f);
+        if (!fs.existsSync(outcomeFile) || JSON.parse(fs.readFileSync(outcomeFile, 'utf8')).state !== 'pending') continue;
+        const text = fs.readFileSync(pendingPath(claim.manifest), 'utf8');
+        const mark = PENDING_MARK.exec(text);
+        if (!mark || mark[1] !== runId) continue;
+        placeFromPending(claim.manifest, text.slice(mark[0].length), runId);
+      }
+    } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+  } };
+}
+
+/**
+ * A stub run in a process of its own, of the runtime running this suite (unit
+ * 9b, D151): on Node and Deno the runner places a manifest when the process
+ * ends, so a test that reads the manifest of a stub run runs that run in a
+ * child (fixtures/subrun/run.entry.js) and reads it after the child ended.
+ * Definers are named entries of fixtures/subrun/definers.js; a selector picks
+ * the bodies an action runs (see run.entry.js). Throws when the child does not
+ * report a result.
+ */
+class ChildRun {
+  constructor() {
+    /** @type {{ dir: string, definers: string, opts: any }[]} */
+    this.calls = [];
+  }
+
+  /**
+   * @param {string} dir corpus dir name under features/, or an absolute path
+   * @param {string} definers a key of fixtures/subrun/definers.js
+   * @param {any} [opts]
+   */
+  registerDir(dir, definers, opts = {}) {
+    this.calls.push({ dir: path.isAbsolute(dir) ? dir : path.join(ROOT, 'features', dir), definers, opts });
+    return this;
+  }
+
+  /**
+   * Run the calls in a child, one action after another (default: every body once).
+   * @param {any[]} [actions]
+   * @param {{ nodeFlags?: string[] }} [how] `nodeFlags`: flags given to the child where it runs on Node only (Bun and Deno children read none: the run is
+   *   then as before). Unit 13b: a name filter seen from inside is a flag on the child's command line (D161).
+   * @returns {{ calls: { titles: string[], loadError: string | null }[],
+   *   actions: { failures: { title: string, message: string }[] }[],
+   *   failures: { title: string, error: { message: string } }[], failureText: () => string, out: string, status: number | null }}
+   */
+  run(actions = [{}], how = {}) {
+    const entry = path.join(ROOT, 'fixtures', 'subrun', 'run.entry.js');
+    const spec = JSON.stringify({ calls: this.calls, actions });
+    const env = { ...process.env, NO_COLOR: '1' };
+    delete env.NODE_TEST_CONTEXT;
+    delete env.NODE_OPTIONS;
+    // D164 (unit 18): on Bun a full run with a manifest is placed only by the check, whatever runner is bound, and a
+    // plain Bun program cannot be seen by a check. A child whose calls ask for a manifest therefore runs under the
+    // marks of a check (a run folder and a preload, as bun-check.js makes them), and afterwards the harness does the
+    // check's steps 2 and 3 for it (bunStandIn). The real check cannot judge a stub's run: the stub registers no
+    // bun:test test, so Bun's report has no test for the check to join with the rows.
+    const stand = isBun && this.calls.some((c) => c.opts && c.opts.manifest) ? bunStandIn(env) : null;
+    const args = isDeno
+      ? ['run', '--no-check', '--allow-read', '--allow-env',
+        `--allow-write=${path.join(ROOT, 'fixtures', '.manifest-out')}`, entry, spec]
+      : [...(stand ? [`--preload=${stand.preload}`] : []), ...(isBun ? [] : how.nodeFlags ?? []), entry, spec];
+    const r = spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8', env, timeout: 60000 });
+    if (stand) stand.finish();
+    const out = `${r.stdout}${r.stderr}`;
+    const line = String(r.stdout).split('\n').reverse().find((l) => l.startsWith('SUBRUN-RESULT '));
+    if (!line) throw new Error(`the child run reported no result (exit ${r.status}):\n${out}`);
+    const result = JSON.parse(line.slice('SUBRUN-RESULT '.length));
+    // A call that threw at load counts as a failure of the run, first.
+    const failures = [
+      ...result.calls.filter((/** @type {any} */ c) => c.loadError !== null)
+        .map((/** @type {any} */ c) => ({ title: 'runFeatures at load', message: c.loadError })),
+      ...result.actions.flatMap((/** @type {any} */ a) => a.failures),
+    ].map((/** @type {any} */ f) => ({ title: f.title, error: { message: f.message } }));
+    return { ...result, failures, failureText: () => failures.map((/** @type {any} */ f) => `${f.title}: ${f.error.message}`).join('\n'), out, status: r.status };
+  }
+}
+
+/**
  * Spawn a fixture under the runtime running this suite — the same
  * environment discipline as test/runner.test.js's runFixture.
  * `filter` is a name filter in the runtime's own spelling (node
@@ -162,4 +264,23 @@ function spawnCounts(out) {
     : { pass: grab('pass'), fail: grab('fail') };
 }
 
-module.exports = { SubRun, spawnFixture, spawnCounts, outPath, OUT_DIR, ROOT };
+/**
+ * Show a refusal that a test raised on purpose on a hand-built registry, the
+ * way a test file does (D148): through runFeatures on a stub, whose definer
+ * raises the refusal and whose `refused: <name>` test shows it. The record is
+ * never edited by a test, so nothing here is a second route to green.
+ * @param {unknown} err a refusal that is on record
+ * @returns {Promise<unknown>} err
+ */
+async function showRefusal(err) {
+  const { bodies, t } = stubTest();
+  const assert = require('node:assert');
+  assert.throws(() => bindRunner(t).runFeatures(path.join(ROOT, 'fixtures', 'refusal', 'counter'), {
+    counter: () => { throw err; },
+  }), (e) => e === err);
+  assert.strictEqual(bodies.length, 1);
+  await assert.rejects(async () => bodies[0].fn(), (e) => e === err);
+  return err;
+}
+
+module.exports = { showRefusal, SubRun, ChildRun, spawnFixture, spawnCounts, outPath, OUT_DIR, ROOT };

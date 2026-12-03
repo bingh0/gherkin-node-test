@@ -12,6 +12,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
+const os = require('node:os');
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const { StepRegistry, runFeatureFile } = require('../index');
@@ -44,12 +45,21 @@ const isDeno = !!(/** @type {any} */ (globalThis).Deno?.version?.deno);
  * `filter` = a name filter in the runtime's own spelling (node
  * --test-name-pattern=, bun -t, deno --filter).
  * @param {string | string[]} fixture
- * @param {{ runTodo?: boolean, nodeFlags?: string[], write?: boolean, filter?: string }} [mode]
+ * @param {{ runTodo?: boolean, nodeFlags?: string[], write?: boolean, filter?: string, names?: boolean }} [mode]
+ *   `names`: on Bun, which does not print passing tests' names, also ask for a
+ *   JUnit file and append one `bun-test-name: <name>` line per test to `out`.
  * @returns {{ status: number | null, out: string, stdout: string, stderr: string }}
  */
 function runFixture(fixture, mode = {}) {
   const files = (Array.isArray(fixture) ? fixture : [fixture])
     .map((f) => path.join(__dirname, '..', 'fixtures', f));
+  // Unit 11 (D82, D109): on Bun a full run places its manifest only through
+  // the check that follows the tests, so a run that asks for the manifest
+  // written is a full run of one test file and its check.
+  if (isBun && mode.write && mode.filter === undefined && files.length === 1 && !mode.runTodo && !mode.names) {
+    const c = require('../fixtures/bun-check/client').checkFixture(files[0], {}, null);
+    return { status: c.status, out: c.out, stdout: c.out, stderr: '' };
+  }
   // Strip the parent test-runner's context vars: with NODE_TEST_CONTEXT set,
   // the child would behave as a runner *child process* (different reporter,
   // different exit semantics) instead of a fresh standalone run.
@@ -71,8 +81,16 @@ function runFixture(fixture, mode = {}) {
         ...(mode.filter !== undefined ? ['-t', mode.filter] : []), ...files]
       : ['--test', ...(mode.nodeFlags || []),
         ...(mode.filter !== undefined ? [`--test-name-pattern=${mode.filter}`] : []), ...files];
+  const junit = isBun && mode.names ? path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gnt-junit-')), 'junit.xml') : null;
+  if (junit) args.splice(1, 0, '--reporter=junit', `--reporter-outfile=${junit}`);
   const r = spawnSync(process.execPath, args, { encoding: 'utf8', env });
-  return { status: r.status, out: r.stdout + r.stderr, stdout: r.stdout, stderr: r.stderr };
+  let extra = '';
+  if (junit) {
+    const xml = fs.existsSync(junit) ? fs.readFileSync(junit, 'utf8') : '';
+    extra = [...xml.matchAll(/<testcase name="([^"]*)"/g)].map((m) => `\nbun-test-name: ${m[1]}`).join('');
+    fs.rmSync(path.dirname(junit), { recursive: true, force: true });
+  }
+  return { status: r.status, out: r.stdout + r.stderr + extra, stdout: r.stdout, stderr: r.stderr };
 }
 
 /**
@@ -390,7 +408,7 @@ test('runFeatures: a name-filtered run never writes the manifest', () => {
 // features/honest-run.feature binds the same three runs as scenarios.
 
 const TRIO_DIR = JSON.stringify(path.join(__dirname, '..', 'features', 'trio'));
-const GUARD = /gherkin-node-test: [^\n]*(?:ran no scenario|left no scenario|matched no runnable scenario, only wip-held ones)[^\n]*/;
+const GUARD = /gherkin-node-test: [^\n]*(?:ran no scenario|left no scenario|matched no runnable scenario, only wip-held ones|a scenario it matched has no step code)[^\n]*/;
 const nodeOnly = isBun || isDeno ? 'node-only: the filter text, the skip pattern and the second-filter refusal exist only on node' : false;
 
 test('filter guard: a filter that matches only a runner check is red and says so, per runtime', () => {
@@ -565,4 +583,150 @@ test('runFeatures: a call with only on a native runtime is the one failing test'
   const c = counts(out);
   assert.strictEqual(c.fail, 1, out);
   assert.strictEqual(c.pass, 0, `nothing else registered:\n${out}`);
+});
+
+// --- Names: feature names, test names, and the name filter's reasons (D95, D96, D145, D32, D55) ---
+// A refusal at load is shown differently by each runtime, but its text, with
+// the name in brackets, is on the output of every one.
+
+const NAMES = path.join(__dirname, '..', 'fixtures', 'names');
+const NAMES_REL = 'fixtures/names';
+
+/**
+ * No scenario of the folder ran, on every runtime: no step printed its marker
+ * and no test passed (a refusal at load leaves only the runner's failing test).
+ * @param {string} out
+ */
+function nothingRan(out) {
+  // step-lint: allow unearned-absence -- guarded: the distinct-names test asserts this marker on a run that does run its scenarios
+  assert.ok(!out.includes('gnt-fixture: a scenario step ran'), `a scenario step ran:\n${out}`);
+  assert.strictEqual(counts(out).pass, 0, `no test passed:\n${out}`);
+}
+
+test('names: feature files with names of their own give each scenario its own test name', () => {
+  const { status, out } = runFixture('names/distinct.fixture.js', { names: true });
+  assert.strictEqual(status, 0, out);
+  // Bun does not print passing tests' names: there, the count shows both scenarios ran
+  // (the orphan check, two feature checks and two scenarios).
+  assert.strictEqual(counts(out).pass, 5, out);
+  assert.ok(out.includes('gnt-fixture: a scenario step ran'), `the scenarios' steps ran (the marker the refusal tests look for):\n${out}`);
+  // Node and Deno print each passing test's name; Bun's JUnit file gives them (names: true above).
+  assert.ok(out.includes('Counter :: a total is shown') && out.includes('Ledger :: a total is shown'), out);
+  assert.doesNotMatch(out, /error\[/);
+});
+
+test('names: two files declaring one feature name are refused, naming both files and the line of each', () => {
+  const { status, out } = runFixture('names/samename.fixture.js');
+  assert.notStrictEqual(status, 0, out);
+  assert.ok(out.includes(`${NAMES_REL}/samename/counter.feature:3: error[duplicate-feature-name]: the feature name "Counter" `
+    + `is also declared by ${NAMES_REL}/samename/tally.feature:3. Give each feature file in a folder a name of its own.`), out);
+  nothingRan(out);
+});
+
+test('names: two scenarios that would share a test name are refused, naming both scenarios, files and lines', () => {
+  const { status, out } = runFixture('names/sharedtest.fixture.js');
+  assert.notStrictEqual(status, 0, out);
+  assert.ok(out.includes(`${NAMES_REL}/sharedtest/counter.feature:4: error[duplicate-test-name]: the scenario "totals :: a total is shown" `
+    + 'has the test name "Counter :: totals :: a total is shown", which the scenario "a total is shown" at '
+    + `${NAMES_REL}/sharedtest/totals.feature:4 also has.`), out);
+  assert.doesNotMatch(out, /duplicate-feature-name/, 'the feature names differ, so only the test name is refused');
+  nothingRan(out);
+});
+
+test('names: two feature names that differ only in letter case are two names, and load green', () => {
+  const { status, out } = runFixture('names/cases.fixture.js');
+  assert.strictEqual(status, 0, out);
+  assert.strictEqual(counts(out).pass, 5, out);
+  assert.doesNotMatch(out, /error\[/);
+});
+
+test('names: outline rows count by their expanded test names, at the outline\'s line', () => {
+  const { status, out } = runFixture('names/outlinerows.fixture.js');
+  assert.notStrictEqual(status, 0, out);
+  assert.ok(out.includes(`${NAMES_REL}/outlinerows/a.feature:2: error[duplicate-test-name]: the scenario "x :: adds 2 [2]" `
+    + 'has the test name "Rows :: x :: adds 2 [2]", which the scenario "adds 2 [2]" at '
+    + `${NAMES_REL}/outlinerows/b.feature:2 also has.`), out);
+});
+
+test('names: a title used twice in ONE file keeps the 0.12.1 duplicate-title refusal and gets no new name', () => {
+  const { status, out } = runFixture('duptitle.fixture.js');
+  assert.notStrictEqual(status, 0, out);
+  assert.match(out, /duplicate scenario title/);
+  assert.doesNotMatch(out, /error\[/);
+});
+
+// D32 / D55. Per runtime: the filter's text is readable on node only, so the
+// reason is given on node; Bun and Deno get the general line, which names no
+// reason (it cannot know which scenario the filter matched).
+const GLOWS = 'glows';
+const NO_CODE = 'a scenario it matched has no step code and is in no debt register, so nothing ran';
+
+test('name filter (node): a filter that matches only a scenario with no step code gives that reason, not the register\'s', { skip: nodeOnly }, () => {
+  if (isBun || isDeno) return;
+  const { status, out } = runFixture('names/unbound.fixture.js', { filter: GLOWS });
+  assert.notStrictEqual(status, 0, out);
+  assert.ok(out.includes(`gherkin-node-test: the filter "${GLOWS}" matched no runnable scenario in ${JSON.stringify(path.join(NAMES, 'unbound'))}; ${NO_CODE}`), out);
+  assert.doesNotMatch(out, /only wip-held/);
+});
+
+test('name filter (node): a directory whose only scenario has no step code is red under a filter that matches it', { skip: nodeOnly }, () => {
+  if (isBun || isDeno) return;
+  const { status, out } = runFixture('names/unboundonly.fixture.js', { filter: GLOWS });
+  assert.notStrictEqual(status, 0, out);
+  assert.ok(out.includes(NO_CODE), out);
+});
+
+test('name filter (node): a held scenario, listed in the register, keeps the register\'s line (D55)', { skip: nodeOnly }, () => {
+  if (isBun || isDeno) return;
+  const { status, out } = runFixture('names/held.fixture.js', { filter: GLOWS });
+  assert.notStrictEqual(status, 0, out);
+  assert.ok(out.includes(`the filter "${GLOWS}" matched no runnable scenario, only wip-held ones, in ${JSON.stringify(path.join(NAMES, 'held'))}; nothing ran`), out);
+  assert.doesNotMatch(out, /no step code/);
+});
+
+test('name filter (node): one unbound and one held scenario matched together: the no-step-code line, worded for more than one', { skip: nodeOnly }, () => {
+  if (isBun || isDeno) return;
+  const { status, out } = runFixture('names/mixed.fixture.js', { filter: 'counter (glows|gleams)' });
+  assert.notStrictEqual(status, 0, out);
+  assert.ok(out.includes(`matched no runnable scenario in ${JSON.stringify(path.join(NAMES, 'mixed'))}; ${NO_CODE}`), out);
+  assert.doesNotMatch(out, /the scenario it matched|only wip-held/);
+  assert.strictEqual(counts(out).todo, 2, `both placeholders were what matched:\n${out}`);
+});
+
+// Unit 6 pinned that a run a name filter leaves with nothing to run overwrote
+// the manifest on disk at load. Unit 7 (D21, D134) changed it knowingly: a run
+// places only once every check of the call has run as well as every scenario,
+// and a name filter skips the checks, so the older manifest stays, on all
+// three runtimes. The exit status is the D32 verdict (red on node and Deno;
+// Bun runs no end-of-file hook for placeholders, so it is green).
+test('name filter with a manifest: a filter that reaches only a scenario with no step code leaves the older manifest as it was (D21, D134)', () => {
+  const outFile = manifestOut('names-unbound.ndjson');
+  fs.mkdirSync(path.dirname(outFile), { recursive: true });
+  const seeded = '{"run-manifest":1}\n{"file":"seed.feature","title":"already here","status":"passed"}\n';
+  fs.writeFileSync(outFile, seeded);
+  const { status, out } = runFixture('names/unboundmanifest.fixture.js', { filter: GLOWS, write: true });
+  if (isBun) assert.strictEqual(status, 0, out); else assert.notStrictEqual(status, 0, out);
+  assert.strictEqual(fs.readFileSync(outFile, 'utf8'), seeded, `the older manifest is left as it was:\n${out}`);
+  assert.ok(!fs.existsSync(`${outFile}.pending`), 'and no pending file is written');
+});
+
+// Bun and Deno cannot expose the filter's text, so neither can say which
+// scenario it matched. Deno ends the file red with the general line (also for
+// a folder of nothing but placeholders that no register lists). Bun runs no
+// end-of-file hook and no exit listener when only todo placeholders match
+// (measured, Bun 1.4.4: no afterAll, no beforeAll, no process exit event, no
+// timer), so on Bun a filter that reaches only placeholders is green, whether
+// or not the folder has runnable scenarios; this test pins that today.
+test('name filter (Bun, Deno): a filter that reaches only placeholders gets the general line on Deno, and is green on Bun', { skip: isBun || isDeno ? false : 'Bun and Deno only' }, () => {
+  for (const fx of ['names/unbound.fixture.js', 'names/held.fixture.js', 'names/unboundonly.fixture.js']) {
+    const { status, out } = runFixture(fx, { filter: GLOWS });
+    assert.doesNotMatch(out, /only wip-held|no step code/, 'the runtime cannot show which scenario matched');
+    if (isBun) {
+      assert.strictEqual(status, 0, `${fx}:\n${out}`);
+      assert.doesNotMatch(out, GUARD);
+    } else {
+      assert.notStrictEqual(status, 0, `${fx}:\n${out}`);
+      assert.match(out, /gherkin-node-test: a name filter ran no scenario in /);
+    }
+  }
 });

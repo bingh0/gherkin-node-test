@@ -1,0 +1,22 @@
+name: setup-runtimes
+description: >
+  Installs all four runtimes the suite starts (Node, Bun, Deno, and vitest
+  through the project's packages). A test of 0.13.0 starts Node, Bun, Deno and
+  vitest from one test file, so every whole-suite lane needs all four (D159).
+inputs:
+  node-version:
+    description: the Node version of the lane
+    required: false
+    default: '24'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+    - uses: oven-sh/setup-bun@v2
+    - uses: denoland/setup-deno@v2
+      with:
+        deno-version: v2.x
+    - run: npm ci
+      shell: bash

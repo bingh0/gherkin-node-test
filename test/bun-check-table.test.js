@@ -1,0 +1,437 @@
+// @ts-check
+'use strict';
+// test/bun-check-table.test.js -- the table of the Bun check's join (unit 11;
+// D82's "exact rules", D83, D94, D129, D131; part B1 of the names proposal,
+// questions 8 to 12 and 17).
+//
+// Each row is plain data: what the pending files and the claims of a run say,
+// what Bun's report says, how Bun ended, and the verdict: "agrees" (every
+// manifest of the run is placed) or the names of the refusals the check
+// prints (no manifest of the run is placed, D94). Every report is a real
+// report: Bun writes it, here, for a test file built for the row (by
+// fixtures/bun-check/drive.js, in the system's temporary folder). The
+// pending files and claims are written by the runner's own code
+// (manifestFiles.pendingText) for the status the row names; the status
+// `unmet` (unit 12, built beside this unit) is taken as a string, as the
+// row of a hand-written pending file.
+const test = require('node:test');
+const assert = require('node:assert');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { manifestFiles } = require('../index.js');
+const { drive } = require('../fixtures/bun-check/client.js');
+const check = require('../bun-check.js');
+
+const RUN = '0b9e5f5c-3c2a-4d7e-9a51-6f0f2b7c1d10';
+const OTHER_RUN = '7d4f0e11-8a6b-4c3d-b2e9-1f5a6c7d8e90';
+const SCENARIO = 'counter :: the counter is saved';
+const GUARD = 'step definers and wip entries map only to existing feature files';
+
+/** One test file's text: `bun:test` and the tests given. @param {string} body */
+const file = (body) => `const { test, describe, afterAll } = require('bun:test');\n${body}\n`;
+const RED = 'red';
+const fails = `() => { throw new Error('${RED}'); }`;
+// D94: work the first test file leaves fails while the second runs. Bun's
+// order of test files is its own (not the order of their names), so the test
+// that runs first leaves a timer and the one that runs second waits for it.
+const LEFTOVER = 'async () => { if (globalThis.leftBehind === undefined) { globalThis.leftBehind = true; '
+  + "setTimeout(() => { throw new Error('work left by an earlier file'); }, 30); } else { await new Promise((r) => setTimeout(r, 300)); } }";
+
+/**
+ * The projects whose reports the rows read: one folder each, run by
+ * `bun test --reporter=junit ./<folder>/`. The claimed file is always
+ * <folder>/claimed.test.js.
+ * @type {Record<string, Record<string, string>>}
+ */
+const PROJECTS = {
+  pass: { 'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, () => {});`) },
+  failure: { 'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, ${fails});`) },
+  skipped: { 'claimed.test.js': file(`test.skip(${JSON.stringify(SCENARIO)}, () => {});`) },
+  // The runner's placeholder for an unbound scenario: a todo whose body throws.
+  todo: { 'claimed.test.js': file(`test.todo(${JSON.stringify(SCENARIO)}, ${fails});`) },
+  absent: { 'claimed.test.js': file("test('a plain test', () => {});") },
+  plainPass: { 'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, () => {});\ntest('a plain test', () => {});`) },
+  plainFail: { 'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, () => {});\ntest('a plain test', ${fails});`) },
+  guardPass: { 'claimed.test.js': file(`test(${JSON.stringify(GUARD)}, () => {});\ntest(${JSON.stringify(SCENARIO)}, () => {});`) },
+  guardFail: { 'claimed.test.js': file(`test(${JSON.stringify(GUARD)}, ${fails});\ntest(${JSON.stringify(SCENARIO)}, () => {});`) },
+  // r2: a rejection at the top level takes the whole file out of the report.
+  rejected: {
+    'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, () => {});\nPromise.reject(new Error('at load'));`),
+    // With no other test file, Bun writes no report at all (measured).
+    'other.test.js': file("test('a plain test', () => {});"),
+  },
+  unclaimedFail: {
+    'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, () => {});`),
+    'other.test.js': file(`test('a plain test', ${fails});`),
+  },
+  between: {
+    'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, () => {});`),
+    'other.test.js': file("test('a plain test', () => {});\nPromise.reject(new Error('between tests'));"),
+  },
+  // A8's limit: a failure between tests beside a failing scenario.
+  betweenAndFailing: {
+    'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, ${fails});`),
+    'other.test.js': file("test('a plain test', () => {});\nPromise.reject(new Error('between tests'));"),
+  },
+  entities: { 'claimed.test.js': file(`test(${JSON.stringify('counter :: quoted "<&\'> [1]')}, () => {});\n`
+    + `test(${JSON.stringify('counter :: two\nlines [2]')}, () => {});`) },
+  nested: { 'claimed.test.js': file(`describe('outer', () => { describe('inner', () => { test(${JSON.stringify(SCENARIO)}, () => {}); }); });`) },
+  twoOneFailing: {
+    'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, () => {});`),
+    'ledger.test.js': file(`test('ledger :: the ledger is closed', ${fails});`),
+  },
+  leftover: {
+    'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, ${LEFTOVER});`),
+    'ledger.test.js': file(`test('ledger :: the ledger is closed', ${LEFTOVER});`),
+  },
+  prefixed: { 'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, () => {});\ntest('counter :: the ledger is closed', () => {});`) },
+  unnamed: { 'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, () => {});\nafterAll(${fails});`) },
+  // A plain test named exactly like a scenario of the call, after the
+  // scenario's own (passing) test, failing (the first review's F6).
+  // The second read's F1-1: a failure with an empty message, which Bun shows with none.
+  emptyFail: { 'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, () => { throw new Error(''); });`) },
+  twice: { 'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, () => {});\ntest(${JSON.stringify(SCENARIO)}, ${fails});`) },
+};
+
+/** @type {Record<string, { report: string | null, status: number | null }>} */
+const REPORTS = {};
+/** @type {string} */
+let PROJECT = '';
+
+test.before(() => {
+  /** @type {Record<string, string>} */
+  const files = {};
+  for (const [name, p] of Object.entries(PROJECTS)) for (const [f, text] of Object.entries(p)) files[`${name}/${f}`] = text;
+  const run = drive({ files, actions: Object.keys(PROJECTS).map((name) => ({ do: 'report', args: [`./${name}/`] })) });
+  PROJECT = run.project;
+  Object.keys(PROJECTS).forEach((name, i) => { REPORTS[name] = { report: run.results[i].report ?? null, status: run.results[i].status }; });
+}, { timeout: 120000 }); // one Bun run per project: a time limit of its own on Bun
+
+/**
+ * A manifest's text for rows of [file, title, status].
+ * @param {[string, string, string][]} rows
+ */
+const manifest = (rows) => `{"run-manifest":1}\n${rows.map(([f, t, s]) => `${JSON.stringify({ file: f, title: t, status: s })}\n`).join('')}`;
+
+/**
+ * A claim of the runner's: one test file, one manifest, its scenarios and checks.
+ * @param {string} project @param {string} testFile @param {string} manifestName
+ * @param {{ test: string, file: string, title: string }[]} scenarios
+ * @param {string[]} [checks]
+ */
+function claim(project, testFile, manifestName, scenarios, checks = []) {
+  return { testFile: path.join(PROJECT, project, testFile), manifest: path.join(PROJECT, manifestName),
+    features: [...new Set(scenarios.map((s) => s.test.split(' :: ')[0]))], scenarios, checks };
+}
+const THE_SCENARIO = { test: SCENARIO, file: 'features/counter.feature', title: 'the counter is saved' };
+
+/**
+ * The input of one judgement: the claims, what each claimed test file
+ * recorded (its checks' outcomes) and the pending file under each manifest.
+ * @param {string} project a key of PROJECTS @param {any[]} claims
+ * @param {Record<string, string>} statuses the status of each scenario's row, by test name
+ * @param {{ checks?: Record<string, string>, pending?: Record<string, any>, withheld?: boolean, code?: number,
+ *   failures?: Record<string, string | null> }} [over] `failures`: the message the runner recorded for each
+ *   failure it saw, by test name; by default the one every failing test of PROJECTS throws (RED)
+ */
+function input(project, claims, statuses, over = {}) {
+  const { report, status } = REPORTS[project];
+  /** @type {Record<string, any>} */
+  const pendings = {};
+  for (const c of claims) {
+    const rows = c.scenarios.map((/** @type {any} */ s) => /** @type {[string, string, string]} */ ([s.file, s.title, statuses[s.test]]));
+    pendings[c.manifest] = { kind: 'file', text: manifestFiles.pendingText(manifest(rows), RUN) };
+  }
+  /** @param {any} c */
+  const failures = (c) => ({
+    ...Object.fromEntries(c.scenarios.filter((/** @type {any} */ s) => statuses[s.test] === 'failed').map((/** @type {any} */ s) => [s.test, RED])),
+    ...Object.fromEntries(Object.entries(over.checks ?? {}).filter(([, v]) => v === 'failed').map(([t]) => [t, RED])),
+    ...(over.failures ?? {}),
+  });
+  return {
+    runId: RUN,
+    cwd: PROJECT,
+    exit: { code: over.code ?? status, signal: null },
+    report: { path: path.join('/nowhere', 'report.xml'), config: null, before: null,
+      after: report === null ? null : crypto.createHash('sha256').update(report).digest('hex'), text: report, folder: true },
+    claims: claims.map((c, i) => ({ ...c, id: `c${i}` })),
+    outcomes: Object.fromEntries(claims.map((c, i) => [`c${i}`, over.withheld ? { state: 'withheld' }
+      : { state: 'pending', checks: over.checks ?? Object.fromEntries(c.checks.map((/** @type {string} */ t) => [t, 'passed'])), failures: failures(c) }])),
+    pendings: { ...pendings, ...(over.pending ?? {}) },
+  };
+}
+
+/**
+ * Judge and compare with the row's verdict.
+ * @param {any} given @param {'agrees' | string[]} verdict
+ */
+function expect(given, verdict) {
+  const out = check.judge(given);
+  const names = out.lines.map((/** @type {string} */ l) => (/error\[([a-z0-9-]+)\]/.exec(l) ?? [])[1]);
+  if (verdict === 'agrees') {
+    assert.deepStrictEqual(names, [], out.lines.join('\n'));
+    assert.deepStrictEqual(out.place.map((/** @type {any} */ p) => p.manifest).sort(), given.claims.map((/** @type {any} */ c) => c.manifest).sort());
+  } else {
+    assert.deepStrictEqual([...names].sort(), [...verdict].sort(), out.lines.join('\n'));
+    assert.deepStrictEqual(out.place, [], 'no manifest of a run with a refusal is placed (D94)');
+    // Every line is a whole refusal line; several are sorted (part B1, question 17).
+    for (const l of out.lines) assert.match(l, /^gherkin-node-test: (\S.*: )?error\[[a-z0-9-]+\]: /);
+    assert.deepStrictEqual(out.lines, [...out.lines].sort());
+  }
+  return out;
+}
+
+// --- The status of a row against what Bun's report says ---------------------
+//
+// Columns: what Bun's report shows for the scenario's test. "todo" is Bun's
+// `<skipped message="TODO" />`, the runner's placeholder for an unbound
+// scenario; "absent" is a report with no test of that name in the claimed
+// file. An @todo scenario whose debt still fails is a PASSING test (the
+// inversion), so its row `todo` agrees with a pass.
+const AG = 'agrees';
+const DIS = ['bun-report-disagrees'];
+const DIFF = ['bun-report-scenarios-differ'];
+/** @type {Record<string, Record<string, 'agrees' | string[]>>} */
+const STATUS_TABLE = {
+  passed: { pass: AG, failure: DIS, skipped: DIS, todo: DIS, absent: DIFF },
+  failed: { pass: DIS, failure: AG, skipped: DIS, todo: DIS, absent: DIFF },
+  todo: { pass: AG, failure: DIS, skipped: DIS, todo: DIS, absent: DIFF },
+  skipped: { pass: DIS, failure: DIS, skipped: AG, todo: DIS, absent: DIFF },
+  unbound: { pass: DIS, failure: DIS, skipped: DIS, todo: AG, absent: DIFF },
+  // DECIDED IN THE BUILD (unit 11): unit 12 registers an unmet scenario as a
+  // skipped test on Bun, so `unmet` agrees with Bun's skip only.
+  unmet: { pass: DIS, failure: DIS, skipped: AG, todo: DIS, absent: DIFF },
+};
+
+for (const [status, row] of Object.entries(STATUS_TABLE)) {
+  for (const [shows, verdict] of Object.entries(row)) {
+    test(`a row "${status}" against a report that shows ${shows}: ${verdict === AG ? 'agrees' : verdict.join(', ')}`, () => {
+      // A failing test Bun reports ends Bun with 1; the rows where the
+      // report shows a failure agree only when the row records it.
+      expect(input(shows, [claim(shows, 'claimed.test.js', 'run-manifest.ndjson', [THE_SCENARIO])], { [SCENARIO]: status }), verdict);
+    });
+  }
+}
+
+// --- One failure or two (the first review's F1) -----------------------------------
+//
+// A row "failed" and Bun's failure for its test are one failure only when the
+// message Bun's report shows is the one the runner recorded: work an earlier
+// scenario left can fail while this one runs (Bun pins it on this test) and
+// this one then fail at its own step; Node withholds that manifest (D28).
+
+test('a row "failed" whose failure Bun shows with another message than the runner recorded: bun-report-disagrees', () => {
+  const out = expect(input('failure', [claim('failure', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'failed' },
+    { failures: { [SCENARIO]: 'the scenario failed at its own step' } }), DIS);
+  assert.match(out.lines[0], /the report shows a failure for "counter :: the counter is saved" in failure\/claimed\.test\.js with the message "red", and the runner recorded that scenario failing with "the scenario failed at its own step"\./);
+});
+
+test('a guard test the runner recorded as failed, whose failure Bun shows with another message: bun-report-disagrees', () => {
+  expect(input('guardFail', [claim('guardFail', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO], [GUARD])], { [SCENARIO]: 'passed' },
+    { checks: { [GUARD]: 'failed' }, failures: { [GUARD]: 'the guard failed for its own reason' } }), DIS);
+});
+
+// The declared limit: a failure whose message Bun rewrites (bunFailureMessage
+// in index.js) is recorded as null, and the check cannot tell two failures apart.
+test('a row "failed" whose message the runner could not tell in advance (null): agrees, a declared limit', () => {
+  expect(input('failure', [claim('failure', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'failed' },
+    { failures: { [SCENARIO]: null } }), AG);
+});
+
+// The second read's F1-1: a recorded empty message ('') is a known message
+// (Bun shows none), not the null of "cannot tell".
+test('a row "failed" recorded with an empty message, which Bun shows as none: agrees', () => {
+  expect(input('emptyFail', [claim('emptyFail', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'failed' },
+    { failures: { [SCENARIO]: '' } }), AG);
+});
+
+test('a row "failed" recorded with an empty message, where Bun shows a failure with a message: bun-report-disagrees', () => {
+  expect(input('failure', [claim('failure', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'failed' },
+    { failures: { [SCENARIO]: '' } }), DIS);
+});
+
+// --- The rows of the task's list -----------------------------------------------
+
+test('a plain test that passes in a claimed test file agrees', () => {
+  expect(input('plainPass', [claim('plainPass', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }), AG);
+});
+
+test('a plain test that fails in a claimed test file is a failure no pending file explains', () => {
+  expect(input('plainFail', [claim('plainFail', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }), ['bun-exit-disagrees']);
+});
+
+test('a guard test of the runner that passed agrees', () => {
+  expect(input('guardPass', [claim('guardPass', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO], [GUARD])], { [SCENARIO]: 'passed' }), AG);
+});
+
+test('a guard test the runner recorded as failed agrees with its failure, and explains Bun\'s code', () => {
+  expect(input('guardFail', [claim('guardFail', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO], [GUARD])], { [SCENARIO]: 'passed' },
+    { checks: { [GUARD]: 'failed' } }), AG);
+});
+
+test('a guard test the runner recorded as passed, failed in the report, disagrees', () => {
+  expect(input('guardFail', [claim('guardFail', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO], [GUARD])], { [SCENARIO]: 'passed' }), DIS);
+});
+
+test('a claimed test file absent from the report (a rejection at load, r2): the scenarios differ, and Bun\'s code is unexplained', () => {
+  assert.strictEqual(REPORTS.rejected.status, 1);
+  assert.deepStrictEqual([...String(REPORTS.rejected.report).matchAll(/<testsuite name="([^"]+)"/g)].map((m) => m[1]), ['rejected/other.test.js'], 'r2: the file is not in the report');
+  expect(input('rejected', [claim('rejected', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }),
+    ['bun-report-scenarios-differ', 'bun-exit-disagrees']);
+});
+
+test('a failure in a test file that claims nothing is a failure no pending file explains (D94)', () => {
+  expect(input('unclaimedFail', [claim('unclaimedFail', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }), ['bun-exit-disagrees']);
+});
+
+test('a failure between tests in a file that claims nothing: Bun ends with 1, its report shows no failure', () => {
+  assert.strictEqual(REPORTS.between.status, 1);
+  expect(input('between', [claim('between', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }), ['bun-exit-disagrees']);
+});
+
+// D66: a declared gap's test passes while the gap exists (part A8): a failure
+// between tests in a file that claims nothing, in a run where a claimed
+// scenario failed as its row records, is hidden: Bun's code is explained by
+// that failure, the file of the failure between tests is absent from the
+// report, and the manifest is placed.
+test('the declared gap (A8): a failure between tests beside a scenario that failed as recorded agrees, and the manifest is placed', () => {
+  assert.strictEqual(REPORTS.betweenAndFailing.status, 1);
+  expect(input('betweenAndFailing', [claim('betweenAndFailing', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'failed' }), AG);
+});
+
+test('titles with entities, quotes and a newline are read as the runner wrote them', () => {
+  const scenarios = [
+    { test: 'counter :: quoted "<&\'> [1]', file: 'features/counter.feature', title: 'quoted "<&\'> [1]' },
+    { test: 'counter :: two\nlines [2]', file: 'features/counter.feature', title: 'two\nlines [2]' },
+  ];
+  assert.match(String(REPORTS.entities.report), /&apos;/);
+  assert.match(String(REPORTS.entities.report), /&#10;/);
+  expect(input('entities', [claim('entities', 'claimed.test.js', 'm.ndjson', scenarios)],
+    { [scenarios[0].test]: 'passed', [scenarios[1].test]: 'passed' }), AG);
+});
+
+test('a scenario inside describe blocks is joined by its name in its test file', () => {
+  assert.match(String(REPORTS.nested.report), /classname="inner &gt; outer"/);
+  expect(input('nested', [claim('nested', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }), AG);
+});
+
+const LEDGER = { test: 'ledger :: the ledger is closed', file: 'features/ledger.feature', title: 'the ledger is closed' };
+
+test('two manifests in one run, one recording its failing scenario: both agree, Bun\'s code is explained', () => {
+  assert.strictEqual(REPORTS.twoOneFailing.status, 1);
+  expect(input('twoOneFailing', [
+    claim('twoOneFailing', 'claimed.test.js', 'counter.ndjson', [THE_SCENARIO]),
+    claim('twoOneFailing', 'ledger.test.js', 'ledger.ndjson', [LEDGER]),
+  ], { [SCENARIO]: 'passed', [LEDGER.test]: 'failed' }), AG);
+});
+
+test('two manifests in one run, work left by the first failing during the second: neither is placed (D94)', () => {
+  assert.strictEqual(REPORTS.leftover.status, 1);
+  expect(input('leftover', [
+    claim('leftover', 'claimed.test.js', 'counter.ndjson', [THE_SCENARIO]),
+    claim('leftover', 'ledger.test.js', 'ledger.ndjson', [LEDGER]),
+  ], { [SCENARIO]: 'passed', [LEDGER.test]: 'passed' }), DIS);
+});
+
+test('a test in a claimed file named like a scenario of its call, which the pending file does not hold, differs', () => {
+  expect(input('prefixed', [claim('prefixed', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }), DIFF);
+});
+
+test('a test named like a scenario, twice in one claimed file (the second failing): the scenarios differ, and nothing is placed', () => {
+  assert.strictEqual(REPORTS.twice.status, 1);
+  assert.strictEqual([...String(REPORTS.twice.report).matchAll(/<testcase name="counter :: the counter is saved"/g)].length, 2, 'both tests are in the report');
+  expect(input('twice', [claim('twice', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }), DIFF);
+});
+
+test('an end hook that fails in a claimed file (r2: "(unnamed)") is a failure no pending file explains', () => {
+  assert.match(String(REPORTS.unnamed.report), /name="\(unnamed\)"/);
+  expect(input('unnamed', [claim('unnamed', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }), ['bun-exit-disagrees']);
+});
+
+// --- Bun's exit code ----------------------------------------------------------
+
+test('Bun\'s code 0 with every row agreeing: agrees', () => {
+  expect(input('pass', [claim('pass', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }, { code: 0 }), AG);
+});
+
+test('Bun\'s code 1 although the report shows no failure and the rows agree: a failure came between tests', () => {
+  expect(input('pass', [claim('pass', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }, { code: 1 }), ['bun-exit-disagrees']);
+});
+
+test('Bun\'s code 0 although the report shows a failure the rows record: Bun\'s code is unexplained', () => {
+  expect(input('failure', [claim('failure', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'failed' }, { code: 0 }), ['bun-exit-disagrees']);
+});
+
+// --- The pending files, the claims, the report file ----------------------------
+
+const ONE = () => [claim('pass', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])];
+
+test('a claim with no pending file: unplaced-manifest, in the check\'s wording', () => {
+  const given = input('pass', ONE(), { [SCENARIO]: 'passed' });
+  given.pendings[given.claims[0].manifest] = { kind: 'none' };
+  const out = expect(given, ['unplaced-manifest']);
+  assert.match(out.lines[0], /^gherkin-node-test: error\[unplaced-manifest\]: pass\/claimed\.test\.js asked for the manifest m\.ndjson and wrote no pending file: /);
+});
+
+test('a claim whose run withheld its manifest (the runner said why): nothing is placed, nothing more is said', () => {
+  const given = input('pass', ONE(), { [SCENARIO]: 'passed' }, { withheld: true, code: 1 });
+  given.pendings[given.claims[0].manifest] = { kind: 'none' };
+  const out = check.judge(given);
+  assert.deepStrictEqual(out.lines, []);
+  assert.deepStrictEqual(out.place, []);
+  assert.strictEqual(out.withheld, true);
+});
+
+test('a pending file of another run: bun-foreign-run', () => {
+  const given = input('pass', ONE(), { [SCENARIO]: 'passed' });
+  given.pendings[given.claims[0].manifest] = { kind: 'file', text: manifestFiles.pendingText(manifest([['features/counter.feature', 'the counter is saved', 'passed']]), OTHER_RUN) };
+  expect(given, ['bun-foreign-run']);
+});
+
+test('a pending file whose rows do not match its own SHA-256: bun-pending-file-changed', () => {
+  const given = input('pass', ONE(), { [SCENARIO]: 'passed' });
+  const text = manifestFiles.pendingText(manifest([['features/counter.feature', 'the counter is saved', 'failed']]), RUN);
+  given.pendings[given.claims[0].manifest] = { kind: 'file', text: text.replace('"status":"failed"', '"status":"passed"') };
+  expect(given, ['bun-pending-file-changed']);
+});
+
+test('a file under the pending name that is not the runner\'s: foreign-pending-file', () => {
+  const given = input('pass', ONE(), { [SCENARIO]: 'passed' });
+  given.pendings[given.claims[0].manifest] = { kind: 'foreign' };
+  expect(given, ['foreign-pending-file']);
+});
+
+test('two test files of one run claiming one manifest: bun-shared-manifest', () => {
+  const given = input('twoOneFailing', [
+    claim('twoOneFailing', 'claimed.test.js', 'one.ndjson', [THE_SCENARIO]),
+    claim('twoOneFailing', 'ledger.test.js', 'one.ndjson', [LEDGER]),
+  ], { [SCENARIO]: 'passed', [LEDGER.test]: 'failed' });
+  expect(given, ['bun-shared-manifest']);
+});
+
+test('no report written: bun-report-missing', () => {
+  const given = input('pass', ONE(), { [SCENARIO]: 'passed' });
+  given.report = { ...given.report, text: null, after: null };
+  expect(given, ['bun-report-missing']);
+});
+
+test('a report the project names, unchanged since before the check started Bun: bun-report-unchanged', () => {
+  const given = input('pass', ONE(), { [SCENARIO]: 'passed' });
+  given.report = { ...given.report, config: path.join(PROJECT, 'bunfig.toml'), before: given.report.after };
+  expect(given, ['bun-report-unchanged']);
+});
+
+test('zero claims: nothing is judged and nothing placed (part B1, question 14)', () => {
+  const given = input('between', [], {});
+  const out = check.judge(given);
+  assert.deepStrictEqual(out, { lines: [], place: [], withheld: false });
+});
+
+test('several refusals at once are all printed, sorted', () => {
+  const given = input('twoOneFailing', [
+    claim('twoOneFailing', 'claimed.test.js', 'counter.ndjson', [THE_SCENARIO]),
+    claim('twoOneFailing', 'ledger.test.js', 'ledger.ndjson', [LEDGER]),
+  ], { [SCENARIO]: 'passed', [LEDGER.test]: 'passed' });
+  given.pendings[given.claims[0].manifest] = { kind: 'none' };
+  expect(given, ['bun-report-disagrees', 'unplaced-manifest']);
+});
