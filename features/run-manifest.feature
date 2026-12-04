@@ -53,7 +53,7 @@ Feature: The run manifest
     Then the two accounts are byte-for-byte identical
 
   Scenario: the bytes do not depend on the runtime
-    Given one suite run to completion under node and again under bun
+    Given one suite run to completion under node, and again under bun followed by the check that puts bun's manifest in its real place
     When each full run completes
     Then the two accounts are byte-for-byte identical
 

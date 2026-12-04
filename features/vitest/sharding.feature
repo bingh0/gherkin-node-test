@@ -49,15 +49,15 @@ Feature: Sharding a feature directory on vitest
     Then both of those runs are green
     And the manifest is untouched, bytes and timestamp
 
-  Scenario: scenarios the test file itself skips leave the manifest unwritten, and the run says so
+  Scenario: scenarios the test file itself skips turn the run red and leave the manifest unwritten
     Given a feature directory of 3 feature files, one shard per feature file
     And one shard's test file turns a scenario into a skipped test and leaves the runner's own checks alone
+    And no tag on that scenario names a need
     And a manifest is already on disk
     When the full run completes
-    Then the run is green
+    Then the run is red, naming the skipped scenario and saying to declare what it needs of a host
     And that shard's own checks ran and passed
     And the manifest on disk is untouched, bytes and timestamp
-    And the run says the manifest was not written because the test file skipped a test
 
   Scenario: a shard whose own checks are skipped is red
     Given a feature directory of 3 feature files, one shard per feature file

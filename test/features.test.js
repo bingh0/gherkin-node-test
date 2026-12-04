@@ -27,16 +27,6 @@ runFeatures(path.join(__dirname, '..', 'features'), {
   'binding-ratchet': require('./steps/binding-ratchet.steps'),
   'run-manifest': require('./steps/run-manifest.steps'),
 }, {
-  wip: [
-    { feature: 'honest-run', scenarios: [
-      // Enforced by CI running this suite under every runtime; a scenario
-      // cannot spawn all four from inside one of them.
-      'the verdict does not depend on the runtime',
-    ] },
-    { feature: 'run-manifest', scenarios: [
-      // Cross-runtime byte identity — same CI-shaped limit as above.
-      'the bytes do not depend on the runtime',
-    ] },
-  ],
+  wip: [],
   manifest: path.join(__dirname, '..', 'run-manifest.ndjson'),
 });

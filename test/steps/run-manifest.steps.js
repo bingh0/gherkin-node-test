@@ -8,26 +8,14 @@
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { SubRun, outPath, OUT_DIR, ROOT } = require('./world');
+const { ChildRun, outPath, OUT_DIR, ROOT } = require('./world');
+const { drive } = require('../../fixtures/bun-check/client');
 
-const accountDefs = {
-  mixed: (/** @type {any} */ r) => {
-    r.define(/^a bound step$/, () => {});
-    // The @todo scenario's step: bound AND failing — declared debt that
-    // still fails is the tag's green state under the xfail inversion.
-    r.define(/^a bound step that still fails$/, () => { throw new Error('still fails, as declared'); });
-    r.define(/^case (?:\d+) of two runs$/, () => {});
-    r.define(/^the outcome is visible$/, () => {});
-  },
-};
+// The definers are fixtures/subrun/definers.js's `account`, `staleAccount`,
+// `red` and `twofiles`. Each stub sub-run with an account runs in a process
+// of its own (ChildRun): on Node and Deno the account is placed when that
+// process ends (D151, unit 9b), and is read after it ended.
 const ACCOUNT_OPTS = { wip: [{ feature: 'mixed', scenarios: ['pending thing'] }] };
-
-const redDefs = {
-  red: (/** @type {any} */ r) => {
-    r.define(/^a failing step$/, () => { throw new Error('red'); });
-    r.define(/^a passing step$/, () => {});
-  },
-};
 
 /**
  * Read an account's ROWS — asserting the schema-declaration first line on the
@@ -43,9 +31,8 @@ const readRows = (file) => {
 };
 
 /** @param {any} w run the account corpus fully against `w.manifest` */
-async function fullAccountRun(w) {
-  const sub = new SubRun().registerDir('account', accountDefs, { ...ACCOUNT_OPTS, manifest: w.manifest });
-  return sub.run();
+function fullAccountRun(w) {
+  return new ChildRun().registerDir('account', 'account', { ...ACCOUNT_OPTS, manifest: w.manifest }).run();
 }
 
 /** @param {import('../../index.js').StepRegistry} reg */
@@ -109,6 +96,14 @@ module.exports = (reg) => {
     w.filterTo = 'Accounted :: alpha passes';
   });
 
+  // Sanctioned change 3 (D82): Node's manifest against Bun's after the check
+  // that puts it in its real place. One suite, a real process of each runtime.
+  reg.define(/^one suite run to completion under node, and again under bun followed by the check that puts bun's manifest in its real place$/, (w) => {
+    w.manifest = outPath('account-node.ndjson');
+    fs.rmSync(w.manifest, { force: true });
+    w.crossRuntime = true;
+  });
+
   reg.define(/^one suite run twice with no changes in between$/, (w) => {
     w.manifest = outPath('account-twice.ndjson');
     fs.rmSync(w.manifest, { force: true });
@@ -118,9 +113,7 @@ module.exports = (reg) => {
   reg.define(/^a runner mode that invokes a scenario body a second time$/, (w) => {
     w.manifest = outPath('account-reinvoke.ndjson');
     fs.rmSync(w.manifest, { force: true });
-    w.sub = new SubRun().registerDir('manifestfail', redDefs, { manifest: w.manifest });
-    w.failsBody = w.sub.bodies.find((/** @type {any} */ b) => b.title === 'Red :: fails');
-    assert.ok(w.failsBody, 'the corpus registers Red :: fails');
+    w.sub = new ChildRun().registerDir('manifestfail', 'red', { manifest: w.manifest });
   });
 
   reg.define(/^an account path inside a directory that does not exist$/, (w) => {
@@ -142,9 +135,9 @@ module.exports = (reg) => {
   reg.define(/^two runner calls in one process claiming the same account path$/, (w) => {
     w.manifest = outPath('account-contested.ndjson');
     fs.rmSync(w.manifest, { force: true });
-    w.sub = new SubRun()
-      .registerDir('account', accountDefs, { ...ACCOUNT_OPTS, manifest: w.manifest })
-      .registerDir('manifestfail', redDefs, { manifest: w.manifest });
+    w.sub = new ChildRun()
+      .registerDir('account', 'account', { ...ACCOUNT_OPTS, manifest: w.manifest })
+      .registerDir('manifestfail', 'red', { manifest: w.manifest });
   });
 
   // --- Whens -------------------------------------------------------------
@@ -153,53 +146,36 @@ module.exports = (reg) => {
     if (w.staleTodo) {
       // The account corpus with the @todo scenario's step bound to PASS —
       // the declared debt has been paid but the tag remains.
-      const staleDefs = {
-        mixed: (/** @type {any} */ r) => {
-          r.define(/^a bound step$/, () => {});
-          r.define(/^a bound step that still fails$/, () => {});
-          r.define(/^case (?:\d+) of two runs$/, () => {});
-          r.define(/^the outcome is visible$/, () => {});
-        },
-      };
-      w.res = await new SubRun()
-        .registerDir('account', staleDefs, { ...ACCOUNT_OPTS, manifest: w.manifest }).run();
+      w.res = new ChildRun().registerDir('account', 'staleAccount', { ...ACCOUNT_OPTS, manifest: w.manifest }).run();
       return;
     }
     if (w.optedOut) {
-      w.res = await new SubRun().registerDir('account', accountDefs, ACCOUNT_OPTS).run();
+      w.res = new ChildRun().registerDir('account', 'account', ACCOUNT_OPTS).run();
       return;
     }
     if (w.missingDir) {
       // The write failure may surface at registration (writer construction)
-      // or at completion (the write itself) — loud is the contract either
-      // way, so both channels funnel into the same failure list.
-      try {
-        w.res = await new SubRun().registerDir('account', accountDefs,
-          { ...ACCOUNT_OPTS, manifest: w.manifest }).run();
-      } catch (e) {
-        w.res = {
-          failures: [{ title: 'manifest registration', error: e }],
-          failureText: () => String(/** @type {any} */ (e)?.message ?? e),
-        };
-      }
+      // or at completion (the write itself): loud is the contract either
+      // way; the child reports both as failures.
+      w.res = new ChildRun().registerDir('account', 'account', { ...ACCOUNT_OPTS, manifest: w.manifest }).run();
       return;
     }
-    w.res = await fullAccountRun(w);
+    w.res = fullAccountRun(w);
   });
 
   reg.define(/^the suite runs$/, async (w) => {
-    w.res = await w.sub.run();
+    w.res = w.sub.run();
   });
 
   reg.define(/^the run completes$/, async (w) => {
-    w.res = await new SubRun().registerDir('manifestfail', redDefs, { manifest: w.manifest }).run();
+    w.res = new ChildRun().registerDir('manifestfail', 'red', { manifest: w.manifest }).run();
   });
 
   reg.define(/^the filtered run completes$/, async (w) => {
-    const sub = new SubRun().registerDir('account', accountDefs, { ...ACCOUNT_OPTS, manifest: w.manifest });
     // Guards must still run — only scenario execution narrows, exactly what a
     // --test-name-pattern run does.
-    w.res = await sub.run((b) => !b.title.startsWith('Accounted ::') || b.title === w.filterTo);
+    w.res = new ChildRun().registerDir('account', 'account', { ...ACCOUNT_OPTS, manifest: w.manifest })
+      .run([{ notMatch: '^Accounted ::' }, { only: [w.filterTo] }]);
   });
 
   reg.define(/^each full run completes$/, async (w) => {
@@ -210,20 +186,54 @@ module.exports = (reg) => {
       w.secondBytes = fs.readFileSync(w.manifest, 'utf8');
       return;
     }
-    throw new Error('unreachable: the cross-runtime variant is wip');
+    if (w.crossRuntime) {
+      // One project in a folder of its own, made by the driver in the system's
+      // temporary folder: a manifest names each feature file by its path
+      // relative to the manifest, so the two accounts agree byte for byte only
+      // when both are placed in the same folder. First Node runs the test file
+      // directly (placing its manifest when the process ends), then the account
+      // is removed and Bun runs the same file through the check.
+      const test = [
+        "const path = require('node:path');",
+        "const assert = require('node:assert');",
+        "const { runFeatures } = require('$INDEX');",
+        "runFeatures(path.join(__dirname, 'suite'), { counter: (reg) => {",
+        "  reg.define(/^a counter at (\\d+)$/, (w, n) => { w.n = Number(n); });",
+        "  reg.define(/^the counter is raised$/, async (w) => { await null; w.n += 1; });",
+        "  reg.define(/^the counter reads (\\d+)$/, (w, n) => { assert.strictEqual(w.n, Number(n)); });",
+        "} }, { manifest: path.join(__dirname, 'run-manifest.ndjson') });",
+        '',
+      ].join('\n');
+      const feature = [
+        'Feature: Counter', '',
+        '  Scenario: raised once', '    Given a counter at 1', '    When the counter is raised', '    Then the counter reads 2', '',
+        '  Scenario: raised from nothing', '    Given a counter at 0', '    When the counter is raised', '    Then the counter reads 1', '',
+      ].join('\n');
+      const out = drive({
+        files: { 'counter.test.js': test, 'suite/counter.feature': feature },
+        actions: [{ do: 'node', args: ['counter.test.js'] }, { do: 'remove', paths: ['run-manifest.ndjson'] }, { do: 'check' }],
+        read: ['run-manifest.ndjson'],
+      }).results;
+      assert.strictEqual(out[0].status, 0, `the suite is green on Node:\n${out[0].out}`);
+      assert.strictEqual(out[1].status, 0, `the suite is green on Bun through the check:\n${out[1].out}`);
+      assert.ok(out[0].files['run-manifest.ndjson'], 'Node placed the manifest of its run');
+      assert.ok(out[1].files['run-manifest.ndjson'], 'the check placed the manifest of its run');
+      w.firstBytes = out[0].files['run-manifest.ndjson'];
+      w.secondBytes = out[1].files['run-manifest.ndjson'];
+      return;
+    }
+    throw new Error('unreachable: no Given set up a run');
   });
 
   reg.define(/^the second invocation begins$/, async (w) => {
-    await assert.rejects(async () => w.failsBody.fn(), /red/, 'the first invocation fails normally');
-    try {
-      await w.failsBody.fn();
-      w.reinvokeError = null;
-    } catch (e) {
-      w.reinvokeError = e;
-    }
-    // Let every other body complete: all outcomes end up observed, so only
-    // the poison can explain a missing account.
-    await w.sub.run((/** @type {any} */ b) => b.title !== 'Red :: fails');
+    // The body of "fails" runs twice; then every other body completes, so
+    // all outcomes end up observed and only the poison can explain a
+    // missing account. In a child, read after it ended (D151).
+    const only = { only: ['Red :: fails'] };
+    const res = w.sub.run([only, only, { skip: ['Red :: fails'] }]);
+    assert.ok(res.calls[0].titles.includes('Red :: fails'), 'the corpus registers Red :: fails');
+    assert.match(res.actions[0].failures[0]?.message ?? '', /red/, 'the first invocation fails normally');
+    w.reinvokeError = res.actions[1].failures[0] ?? null;
   });
 
   // --- Thens ---------------------------------------------------------------
@@ -259,11 +269,7 @@ module.exports = (reg) => {
     // ("aaa first title") first; file-then-title puts aa.feature's first.
     const probePath = outPath('twofiles-order.ndjson');
     fs.rmSync(probePath, { force: true });
-    const bound = (/** @type {any} */ r) => {
-      r.define(/^a bound step$/, () => {});
-      r.define(/^the outcome is visible$/, () => {});
-    };
-    await new SubRun().registerDir('twofiles', { aa: bound, zz: bound }, { manifest: probePath }).run();
+    new ChildRun().registerDir('twofiles', 'twofiles', { manifest: probePath }).run();
     const probeRows = readRows(probePath);
     assert.strictEqual(probeRows.length, 2);
     assert.ok(probeRows[0].file.endsWith('aa.feature') && probeRows[0].title === 'zz last title',

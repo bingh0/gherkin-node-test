@@ -6,7 +6,7 @@ runner: [`node:test`](https://nodejs.org/api/test.html) under Node,
 [`bun:test`](https://bun.sh/docs/cli/test) natively under Bun, and `node:test`
 under [Deno](https://docs.deno.com/runtime/reference/cli/test/) (whose
 `node:test` bridges to the native `Deno.test` runner) — and it treats every
-silence as a bug. One file, ~2,200 lines, small enough to read in one sitting or
+silence as a bug. One file, ~6,900 lines, small enough to read in one sitting or
 to vendor outright. The same file doubles as a **feature-file linter** for
 projects whose runner is something else — see
 [the linter role](#the-linter-role--under-someone-elses-runner).
@@ -21,23 +21,125 @@ only at those boundaries, in a versioned release.
 
 ## Why another BDD tool
 
+<p><a href="#step-through-it-at-your-own-pace"><img src="docs/readme-walkthrough/walkthrough.svg" width="840" alt="One example in five steps: you ask an agent for one change, an interview turns two sentences into a scenario, each scenario line is bound to code, and when a change request breaks the old promise, the agent's own tests pass while the scenario you own goes red and has to be satisfied."></a></p>
+<p><a href="#step-through-it-at-your-own-pace">Step through it at your own pace</a></p>
+
 There are excellent Gherkin runners already — [cucumber-js](https://github.com/cucumber/cucumber-js)
 if you want the full standard and its platform, [vitest-cucumber](https://github.com/amiceli/vitest-cucumber)
 if you live in Vitest. This one exists for a different reason, and if the reason
 doesn't resonate, use those instead.
 
-This runner came out of an experiment in **agent-driven development with strict
-BDD** — aBDD, for short: a workflow where a human writes and owns the Gherkin feature files, and
-coding agents write essentially all of the implementation. In that workflow the
-feature files aren't documentation — they're the **control layer**. They're the
-one artifact the human actually reads, audits, and carries between
-implementations. Everything underneath is regenerable.
+If you already write Gherkin, skip to the table below. If you build software
+by asking a coding agent for it, here is the idea in five steps, with one
+example carried through all of them.
 
-That inverts what matters in a test harness. When no human reads every line of
-the code, the harness is the only witness — and the failure mode that kills you
-is not a crash. It's a **false green**: a suite that says "all your acceptance
-criteria hold" when some of them were never checked. Crashes get fixed;
-silences compound.
+**1. The problem.** You ask an agent for one change. It also changes something
+you didn't ask about, and an old promise quietly breaks. Its tests still pass,
+because the agent wrote the tests too.
+
+**2. The interview.** Before any code, someone asks what must happen, in plain
+speech. The question gives the situation and the action; the answer gives what
+must happen.
+
+> **Q:** Say an email is already on the waitlist, and someone signs up with that email. What should happen?<br>
+> **A:** So they are told they are already on the list, and the waitlist holds that email once.
+
+**3. The feature file.** The same phrases become the lines of one scenario. A
+feature file is a list of plain-language scenarios of what the software must
+do, which a person reads without reading any code:
+
+```gherkin
+Feature: Waitlist
+  Scenario: Signing up twice
+    Given an email is already on the waitlist
+    When someone signs up with that email
+    Then they are told they are already on the list
+    And the waitlist holds that email once
+```
+
+**4. The binding.** Each line is bound to real code. Each pattern matches the
+whole sentence, and the world `w` carries the email from one line to the next.
+The first `Then` checks the message the sign-up returned; the last one counts
+the entries:
+
+```js
+// test/steps/waitlist.steps.js
+const assert = require('node:assert');
+const { createWaitlist } = require('../../waitlist');
+
+module.exports = (reg) => {
+  reg.define(/^an email is already on the waitlist$/, (w) => {
+    w.email = 'sam@example.com';
+    w.waitlist = createWaitlist();
+    w.waitlist.signUp(w.email);
+  });
+  reg.define(/^someone signs up with that email$/, (w) => {
+    w.reply = w.waitlist.signUp(w.email);
+  });
+  reg.define(/^they are told they are already on the list$/, (w) => {
+    assert.strictEqual(w.reply, 'You are already on the list.');
+  });
+  reg.define(/^the waitlist holds that email once$/, (w) => {
+    assert.strictEqual(w.waitlist.count(w.email), 1);
+  });
+};
+```
+
+**5. The change request: "add referral codes".** The agent adds them. It also
+rewrites sign-up, which nobody asked for, and now the same email can be added
+twice. What happens next depends on who owns the test:
+
+| Just asking an agent | With the scenario pinned |
+|---|---|
+| The old tests now fail. | The scenario holds what you asked for, in your words. |
+| The agent wrote those tests, so to it they are just out of date. It updates them to match its new code. | The agent may not change it, so the new code has to pass it too. |
+| All tests pass. | It goes red and names the broken line (below). The agent repairs the code. |
+| Nobody notices the email is on the list twice. | Green again: referral codes added, the promise kept. |
+
+The red line the runner printed for that rewrite:
+
+```
+gherkin-node-test: waitlist.feature: scenario "Signing up twice": step `And the waitlist holds that email once` (line 6) failed; role: Then
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  2 !== 1
+```
+
+Same agent, same slip. Only one was caught.
+
+<a name="step-through-it-at-your-own-pace"></a>
+<details><summary>Step through it at your own pace</summary>
+
+<p>1 of 5. The pain. You ask an agent for one change. It also changes something you didn't ask about, and its own tests still pass.</p>
+<p><img src="docs/readme-walkthrough/step-1.svg" alt="Step 1 of 5: The pain"></p>
+
+<p>2 of 5. The interview. An agent interviews you in plain words. Your two answers become the promise: what should happen when someone signs up twice.</p>
+<p><img src="docs/readme-walkthrough/step-2.svg" alt="Step 2 of 5: The interview"></p>
+
+<p>3 of 5. The feature file. What you said, arranged as a test. Each coloured phrase came from the interview, word for word. You read this; you never have to read the code.</p>
+<p><img src="docs/readme-walkthrough/step-3.svg" alt="Step 3 of 5: The feature file"></p>
+
+<p>4 of 5. The binding. An agent binds each scenario line to real code. Every line is checked each time the tests run.</p>
+<p><img src="docs/readme-walkthrough/step-4.svg" alt="Step 4 of 5: The binding"></p>
+
+<p>5 of 5. The change request. Same request, same slip. On the left the agent owns the tests, so a failing test is just a test to update. On the right the scenario keeps what you asked for, and the new code has to pass it too.</p>
+<p><img src="docs/readme-walkthrough/step-5.svg" alt="Step 5 of 5: The change request"></p>
+
+</details>
+
+A test that cannot fail tells you nothing. So before a scenario counts, the
+check behind it is broken on purpose once, to see it go red, the way you press
+the test button on a smoke alarm.
+
+When no human reads every line of the code, the test harness is the only
+witness, and the failure that hurts is not a crash. It is a **false green**: a
+suite that says "all your acceptance criteria hold" when some of them were
+never checked. Crashes get fixed; silences compound.
+
+In this workflow (agent-driven development with strict BDD, aBDD for short)
+the human decides what must happen and reads the scenarios; coding agents
+write the code beneath them. The scenarios come out of a structured interview,
+not a blank editor: see [the `/scope` skill](#writing-the-feature-files-the-scope-skill).
 
 False greens have specific, boring causes. Each one is a design decision here:
 
@@ -46,7 +148,8 @@ False greens have specific, boring causes. Each one is a design decision here:
 | The parser half-understands a construct and silently drops steps or table cells | Unsupported syntax is a **hard error with `file:line`** — doc strings, `Rule:`, ragged tables, a table row missing its closing `\|`, all of it. Never a best-effort parse. |
 | A scenario with zero bound steps "passes" | Unbound scenarios register as `node:test` TODO — and TODO is *reported as passing*, so the high-level runner **fails the suite** on any unbound step unless the feature is explicitly listed as work-in-progress. Rewording one step can't silently un-test a feature. |
 | A step definition outlives every scenario that consumed it | Dead definitions are **rejected as a failing test** naming the pattern and its feature — the wip ratchet's dual (wip catches scenarios without definitions; this catches definitions without scenarios). Keep a spec-first definition by writing the scenario it serves and holding *that* in the wip register; otherwise deletion is the remedy. |
-| A binding quietly discards what the sentence parameterizes | Every invocation checks **produced against declared**: captures and the data table against the signature's positional parameters, both directions refused, defaults refused on sight. The two escapes are visible ones — a non-capturing group `(?:…)` in the pattern, or rest-form `(w, ...args)` in the signature (exempt, and sighted by the companion lint). |
+| A binding quietly discards what the sentence parameterizes | Every invocation checks **produced against declared**: captures and the data table against the signature's positional parameters, both directions refused, defaults refused on sight. A handler whose parameters cannot be read (a bound or native function, a Proxy, a class) is **refused when it is defined** (`error[unreadable-handler]`). A non-capturing group `(?:…)` in the pattern is the visible way to capture nothing. The rest form `(w, ...args)` stays legal for wrapper code and is exempt from the check; the guard no longer offers it as a fix, and the step lint sights it (`rest-signature`). |
+| A pattern matches part of a sentence, or matches once and fails the next time | A regular-expression pattern must match the **whole sentence** (`^...$`, any `\|` inside a group, no multi-line flag), and the `g` and `y` flags are refused: `error[whole-sentence]`, `error[stateful-flag]`, at the line that defines it. |
 | A step matches two definitions and one silently wins | Ambiguity is **asserted against per feature**, at suite start, for every step. |
 | Step definitions collide across the suite's global namespace | There is no global namespace: **each feature gets its own registry**. An agent editing one feature structurally cannot break another's bindings. |
 | A scaffolded step stub passes vacuously | Missing-step errors include a **paste-ready definition whose body throws** `pending`. You cannot paste your way to a false green. |
@@ -319,11 +422,14 @@ a new status value).
   still failing*, and a stale @todo (one that passes) writes `failed`, so a
   red run's account explains the red. The same run writes the same bytes on
   Node, Bun, Deno, vitest, and every OS (`\` normalizes to `/`).
-- **A partial run never writes.** The file is written exactly once, when
-  every registered scenario's outcome has been observed. A name-filtered
-  (`--test-name-pattern` / `-t` / `--filter`), bailed, or crashed run leaves
-  the previous manifest untouched rather than overwriting a full account
-  with a partial one.
+- **A partial run never writes, and a manifest is never deleted.** The file
+  is placed once, when every registered scenario's outcome has been observed.
+  A name-filtered (`--test-name-pattern` / `-t` / `--filter`), bailed,
+  crashed or red run leaves the previous manifest untouched rather than
+  overwriting a full account with a partial one. A manifest is the account of
+  the last complete, verified run: whether the latest run passed is read from
+  the run itself, never from the file, and an older manifest beside a later
+  red run is there by design. See [when the manifest is placed](#when-the-manifest-is-placed-and-when-it-is-withheld).
 - **A re-run body is refused loudly.** vitest's `retry` and `repeats` re-run
   the same test body — and assign *opposite* verdicts to the same rerun
   sequence (fail-then-pass passes under retry, fails under repeats), which
@@ -375,15 +481,205 @@ one manifest per feature directory, with the same bytes: each test file hands
 its rows to the reporter, and the reporter writes the file once, after a full
 run.
 
+### When the manifest is placed, and when it is withheld
+
+The edge of the verdict, in one sentence: **the verdict covers what a step
+returned or awaited, and the process's exit; it does not cover work the step
+detached.**
+
+- **Written beside, then moved in.** The account is first written to
+  `<manifest>.pending` beside the manifest, and moved into place only when it
+  is complete, so a reader finds the whole old manifest or the whole new one,
+  never a fragment. Until the placing, the pending file is the run's account.
+  `.gitignore` both `<manifest>.pending` and `<manifest>.pending.*`; they are
+  left on disk only by a killed run or a failed placing, and the next run
+  replaces them. A file under the pending name that does not carry the
+  runner's mark is not touched: `error[foreign-pending-file]`.
+- **When.** On Node the manifest is placed when the process ends, after the
+  work the process waits for; on Deno when the test file ends (the last hook
+  Deno gives); on vitest with the reporter when the vitest process ends; on
+  Bun by the check that follows the tests (`gnt-bun-test`, [below](#bun-gnt-bun-test-and-the-check-after-the-tests)).
+  So code that reads the manifest inside the run that writes it (a test after
+  `runFeatures`, an end hook) finds no manifest of this run: read it after the
+  process has ended.
+- **An early exit is red.** A success exit while a scenario is running, or
+  after a scenario failed, is turned red: `error[early-exit]`. An exit with 0
+  after every scenario passed stays green, with no line. A test file that ends
+  before every outcome is recorded places nothing (`error[unplaced-manifest]`).
+- **A failure outside a step withholds it.** A failure that did not come
+  through a step (an unhandled rejection, an error thrown by a timer) turns
+  the run red with one `error[failure-outside-step]` line and no manifest, on
+  Node, Deno, and vitest with the reporter. On Bun the check does this work.
+  A manifest answers for its own call: a refusal raised by another test file
+  of the same run makes the run red through that file.
+- **A failed placing is red.** `error[manifest-placing-failed]`, with the
+  reason the file system gave.
+- **Every scenario unmet is red, and places nothing.** A run in which every
+  scenario needs what this host lacks is red (`error[all-unmet]`) and places
+  no manifest, on every runtime; an older manifest stays.
+
+#### Pending timers and workers
+
+A run with work still pending is not done, so it is red and places no
+manifest:
+
+- **`error[pending-timer]`**: a timer set while a scenario ran (in a step, in a
+  deferred cleanup, or left by an earlier scenario) is still pending when the
+  test file ends. The line names each scenario that was running when a timer
+  was set. A timer marked `unref()` counts too. On Node the run is judged at
+  the end of the test file, although Node would wait for the timer.
+- **Does not count**: a timer set while no scenario runs, a timer that fired
+  or was cleared, a timer the host's own end hook clears (registered after the
+  call; not on Bun), `setImmediate`, and the time limits the runtime keeps for
+  you (`AbortSignal.timeout`, a socket's, a child process's). Code that fails
+  on such a time limit after the test file ended is not seen.
+- **Patterns it meets, and what to expect.** A bounded wait raced against
+  other work (`Promise.race([work, timeout(5000)])`) leaves its timer pending
+  when the work wins: clear it when the race settles. Node's own `fetch()` leaves
+  a 499 ms timer of its own when a fetch ends shortly before the test file
+  does: red on Node and vitest. Measured on three consumer projects: a measurement during the build found at
+  least 3 of 62 test files ending with a timer pending; the census run with the
+  release candidate itself found none in the 51 test files it ran to their end. The fix is always the same: await the work, or clear the timer,
+  in the step or in a `world.defer` cleanup.
+- **`error[unreported-worker]`**: a step that starts a worker of the kind its
+  runtime cannot report on (a `node:worker_threads` worker on Deno, a global
+  `Worker` on Bun) turns the run red, whether the worker fails or not. The
+  ways out: the other kind of worker, or a host need on the scenario.
+- A refusal raised inside a worker thread turns the parent run red and
+  withholds its manifest, when it is raised before the parent's test file
+  ends.
+
+## Host needs: a scenario this host cannot run
+
+Some scenarios need something a host may lack: a sandbox, a second display, a
+Windows file system. Declare the need once, tag the scenarios, and pass the
+declaration to the call:
+
+```gherkin
+  @needs:sandbox
+  Scenario: a job runs in a sandbox
+```
+
+```js
+const { runFeatures, need } = require('gherkin-node-test');
+
+runFeatures(path.join(__dirname, 'features'), definers, {
+  manifest: path.join(__dirname, 'features', 'run-manifest.ndjson'),
+  needs: [need('sandbox', 'These scenarios start a sandbox, and this host cannot make one.', () => canMakeSandbox())],
+});
+```
+
+On a host whose check answers `false`, the scenario is not run and is
+recorded in the manifest with the status **`unmet`**; its step code is kept.
+One line names it:
+
+```
+gherkin-node-test: <dir>/features/jobs.feature:7: unmet: "Jobs :: a job runs in a sandbox" was not run on this host. It needs sandbox: These scenarios start a sandbox, and this host cannot make one.
+```
+
+- **The tag** is `@needs:` and the need's name: lowercase letters, digits and
+  hyphens, beginning with a letter. Several needs are several tags. A tag
+  that looks like a need tag and is not one is refused
+  (`error[near-miss-need-tag]`).
+- **The declaration** is `need(name, explanation, check)`: the explanation is a
+  sentence, printed beside each scenario this host cannot run; the check is
+  run once, at once, and must answer `true` or `false` (a promise is not an
+  answer); it depends on the host only. A fault in a declaration is refused at
+  the line that calls `need()`.
+- **`everyNeedMet: true`** declares that this host has every need (a CI host
+  that must run everything): a check that answers `false` there is red
+  (`error[host-lacks-need]`).
+- **Manifests can differ between hosts.** A host that lacks a need writes
+  `unmet` where another writes `passed`. Readers of the manifest must know the
+  status: gherkin-trace reads it from 0.3.0; older versions refuse a manifest
+  that holds `unmet`.
+- A run in which every scenario is unmet is red and places no manifest
+  (`error[all-unmet]`).
+
+### A scenario the test file skips is red
+
+A scenario the test file skips itself (a wrapper around the test function that
+calls `test.skip`, a bound runner that skips) turns the full run red under
+`untagged-skip`, one line for each scenario, and the run writes no manifest
+and leaves the older one. A call that asks for no manifest is judged too.
+Skip on a host by a declared need instead. Before (red in 0.13.0):
+
+```js
+const hostTest = Object.assign(
+  (name, fn) => (HOST_SKIPS.has(name) ? test.skip(name, fn) : test(name, fn)),
+  { skip: test.skip, todo: test.todo },
+);
+bindRunner(hostTest).runFeatures(dir, definers, { manifest });
+```
+
+```
+gherkin-node-test: <dir>/features/jobs.feature:7: error[untagged-skip]: the test file skipped the scenario "Jobs :: a job runs in a sandbox", and no need tag on it names a need this host lacks. Tag it @needs:<name> and declare that need, in place of the skip in the test file.
+```
+
+After: tag the scenarios `@needs:sandbox` and pass `needs`, as above.
+
+**What a full run is, for this judgement.** A run is judged for a scenario
+the test file skips only when it is a full run. On Bun through `gnt-bun-test`
+and on vitest with the reporter, a run of some test files, or a name filter,
+is not judged. On Node and Deno a run of one test file by its path is judged:
+the runtime gives the test file no sign of it. On Node a name filter
+(`--test-name-pattern`, `--test-skip-pattern`, `--test-only`) or a
+`--test-shard=N/M` run with M above 1 is not judged. A test file that skips every scenario and
+the runner's own checks of a call that asked for a manifest is red on Node,
+Bun (through `gnt-bun-test`) and vitest (with the reporter). What differs by
+runtime is listed under [what still differs](#what-still-differs-between-runtimes).
+
 ## Runs on Bun and Deno — natively
 
 **Bun.** Under Bun this runner registers scenarios directly on
 [`bun:test`](https://bun.sh/docs/cli/test), not through Bun's `node:test`
 compatibility shim (which Bun's own docs mark partial, and which deliberately
 drops the `only:` option). Same feature files, same guards, same ratchet —
-`bun test` instead of `node --test`. Verified against Bun 1.3.14; the CI bun
+`bun test` instead of `node --test` (and, with a manifest, `gnt-bun-test`,
+below). Verified against Bun 1.3.14; the CI bun
 lane runs this repo's entire suite, subprocess proofs included, to keep this
 section true.
+
+### Bun: `gnt-bun-test` and the check after the tests
+
+On Bun the runner sees no failure outside a step, and Bun ends a test file
+before late work runs. So on Bun a manifest is placed only by a check that runs
+Bun and then compares three accounts: the pending files the runner wrote (each
+carries a SHA-256 of its rows and the run's id), how Bun ended (its exit code),
+and Bun's own JUnit report. A project that asks for a manifest runs its tests
+through the package's command:
+
+```json
+{ "scripts": { "test": "gnt-bun-test" } }
+```
+
+`bun run test` then runs `bun test` under the check; arguments go to
+`bun test`. (In this repository the command is `bun ./bun-check.js`.)
+
+- **A plain `bun test` of a full run with a manifest is red** with
+  `error[no-bun-check]` and places nothing, whatever runner is bound with
+  `bindRunner`. A project with no manifest is untouched. A runner bound in a
+  plain Bun program (`bun file.js`) places no manifest.
+- **The inner loop is unchanged.** `bun test -t "<Feature> :: <Scenario>"
+  <file>` is a filtered run and needs no check; `gnt-bun-test -t ...` or with
+  test paths runs Bun and places nothing.
+- **What it leaves.** Nothing on success. After a refusal, the pending file
+  `<manifest>.pending` beside the manifest, as that run's record, until the next
+  run replaces it. A check killed with SIGKILL also leaves its run folder
+  `gnt-bun-*` in the system's temporary folder.
+- **Bun's report.** A report path in the project's `bunfig.toml`
+  (`[test.reporter] junit = "<path>"`) is read where it is and left there;
+  otherwise the check's own report is written outside the project and removed.
+- An end hook that ends the process (even with 0) after the tests stops Bun
+  before its report, so the check refuses.
+- The check refuses a set `BUN_OPTIONS` (unset it; give the check its
+  arguments) and `concurrentTestGlob` in `bunfig.toml` (remove it).
+- The check's own refusals: `bun-report-unchanged`, `bun-report-missing`,
+  `bun-report-scenarios-differ`, `bun-foreign-run`, `bun-start-failed`,
+  `bun-exit-disagrees`, `bun-report-disagrees`, `bun-pending-file-changed`,
+  `bun-check-argument`, `bun-shared-manifest`, and `unplaced-manifest` and
+  `manifest-placing-failed` in the check's wording. Each is in
+  [the table of named refusals](#named-refusals).
 
 **Deno.** Under Deno the same code runs through `node:test` — and that *is*
 native here: Deno's `node:test` is not a partial reimplementation but a
@@ -470,9 +766,150 @@ test that already failed in the file outranks the refusal: you get the
 failure and no line. The manifest is untouched: a filtered run still does not
 write it.
 
-What still differs — the honest list, pinned by tests:
+### What still differs between runtimes
+
+Every runtime reports the same verdict for every scenario for what its steps
+returned or awaited. The edge, in the sentence both runners' READMEs share:
+the verdict covers what a step returned or awaited, and the process's exit; it
+does not cover work the step detached. Beyond that edge, this is the honest
+list. Each difference has a short name. Each is pinned by a test that expects
+it and turns red when the runtime closes it (the files
+`test/gaps-<runtime>.test.js` list each name and its test), except those
+marked *(no test yet)*, which are declared from the build and not yet pinned.
+
+The manifest, the verdict and late work:
+
+- `late-listener` (Node, Deno): a failure in your own exit listener (Node) or
+  unload listener (Deno) registered after `runFeatures` comes after the
+  placing: red, and this run's manifest stays placed.
+- `deno-in-flight` (Deno): work still in flight when `deno test` ends a test
+  file (a child process, a socket, a stream, an end hook's unhandled
+  rejection) runs after the placing, or never: a failure from it is red but
+  finds this run's manifest placed; work that never runs is not seen.
+- `deno-node-worker` (Deno): a failing `node:worker_threads` worker is reported
+  by Deno to nobody: green, the manifest placed.
+- `deno-browser-worker` (Deno): a failing browser-kind worker nobody listens to
+  is red; one your code listens to is red unless your listener calls
+  `event.preventDefault()`. On Node a listener on the worker is enough.
+- `bun-browser-worker` (Bun): Bun does not report a failing browser-kind
+  worker, so a step that starts one is red by `unreported-worker` whether it
+  fails or not.
+- `unreported-worker` (each runtime, its own kind): through `executeSteps`, a
+  worker of the kind the runtime cannot report on is green with no line.
+- `bun-own-red` (Bun): a failure while a scenario runs reaches no listener of
+  the runner; Bun fails the running test itself. Without a manifest, a 0 ms
+  timer the last step leaves fails in Bun's own red.
+- `vitest-late-failure` (vitest with the reporter): *(no test yet)* a failure due later than
+  one turn after the last scenario can arrive after vitest ended the file.
+- `vitest-no-reporter-end` (vitest): *(no test yet)* without the reporter the manifest is
+  placed at the end of the last test file, so a failure after it is not seen;
+  in watch mode the reporter places at each re-run's end.
+- `vitest-worker-gone` (vitest with the reporter): *(no test yet)* a worker error vitest loses
+  (the worker is gone before the run ends) is not seen: green, the manifest
+  placed.
+- `vitest-exitcode-latch` (vitest with the reporter): *(no test yet)* a late failure that only
+  sets `process.exitCode = 1` in a run that is already red does not withhold
+  the manifest.
+- `vitest-two-runs` (vitest with the reporter): *(no test yet)* two vitest runs started one
+  after another in one process share the process end; the failure of the
+  second withholds the first's manifest.
+- `vitest-all-unmet` (vitest): without the reporter an all-unmet run is judged
+  per run, not per test file.
+- `isolation-none-path` (Node): under `--test-isolation=none`, two spellings of
+  one manifest path are not caught as one path.
+
+Pending timers:
+
+- `esm-timers` (Deno, Bun): a timer made through a static ES-module import of
+  `node:timers` is not seen on Deno or Bun, nor one from `node:timers/promises`
+  on Bun; on Deno a static `node:timers/promises` is counted when the runner
+  loaded first.
+- `timer-copy` (every runtime): a timer made through a copy of a timer
+  function taken before the runner loaded is not seen.
+- `timer-in-timer` (every runtime): a timer set by a timer's callback after
+  every scenario's life is not counted.
+- `fetch-timer` (Node, vitest): the global `fetch` leaves a timer of its own
+  that counts.
+- `time-limits-kept` (every runtime): the time limits the runtime keeps for
+  you (an abort signal's, a socket's, a child process's) do not count; a
+  failure of the code attached to them after the file ended is not seen.
+- `end-hook-order` (Bun, vitest): *(the vitest half: no test yet)* on Bun a host end hook registered after the call
+  clears a timer too late to count; on vitest one registered before the call
+  clears it after the judgement.
+- `describe-judged` (vitest): *(no test yet)* a call inside a `describe` is judged at the end
+  of that `describe`.
+
+A scenario the test file skips:
+
+- `one-file-by-path` (Node, Deno, Bun without the check): a run of one test
+  file by its path is judged (the runtime gives no sign of it).
+- `node-shard` (Node): a `--test-shard=N/M` run (M above 1) is not judged.
+- `run-isolation-none` (Node): `node:test` `run()` with `isolation: 'none'` and
+  name patterns in its options is judged; the filter cannot be read.
+- `deno-filter` (Deno): the name filter cannot be read, so a test file that
+  skips every title of a call with a manifest is green with no manifest.
+- `filter-unreadable` (Deno, Bun without the check): a name filter that keeps
+  every check of the call and leaves a scenario out names it as a skip.
+- `deno-fail-fast` (Deno): `--fail-fast` names the scenarios it did not run as
+  skipped by the test file (red either way).
+- `bun-no-check-skip` (Bun without the check): a test file that skips every
+  title of a call with a manifest is green.
+- `no-manifest-no-judgement` (Node, Bun): a call with no manifest whose test
+  file skips every title is green (a stub looks the same).
+- `deno-no-manifest-skip` (Deno): the same shape is green on Deno.
+- `vitest-no-manifest-skip` (vitest): the same shape is red on vitest with the
+  reporter.
+- `describe-skip` (Node, Deno, Bun): `describe.skip` around the call registers
+  nothing on Node and Deno, so no scenario is named; on Bun the call runs and
+  its end hook does not, and through the check the run is red by the check's
+  own `unplaced-manifest` line.
+- `user-exit` (every runtime): an explicit exit in your own end hook, after
+  every scenario ran, hides a test-file skip.
+- `bun-exit-hides-skip` (Bun): the same exit hides the skip on plain Bun;
+  through the check the run is red without naming the skip.
+- `lower-level-entry` (every runtime): `runFeature`, `runFeatureFile`,
+  `executeSteps` and `parseFeature` called directly are not judged for skips,
+  pending timers or workers.
+- `bound-runner-skip` (Bun): *(no test yet)* another runner bound in a plain Bun program is
+  not judged for test-file skips.
+- `bun-plain-program` (Bun): *(no test yet)* a runner bound in a plain Bun program refuses at
+  its last scenario (`no-bun-check`); vitest run by Bun with no reporter and a
+  bound runner is refused the same way.
+- `vitest-needs-reporter` (vitest): without the reporter a test-file skip is
+  not judged.
+- `late-ctx-skip` (vitest): a skip asked of vitest after the scenario's body
+  began is not a skip; the row is the body's.
+- `vitest-retry-skip` (vitest): a retry or repeat beside a skip prints both the
+  re-invocation refusal and `untagged-skip` (red either way).
+- `vitest-two-calls` (vitest): *(no test yet)* two calls over one folder in one test file are
+  told apart only by their manifest path; a skip in one is hidden by a run of
+  the other.
+- `vitest-only` (vitest): a `.only` in a test file names every scenario next to
+  it as skipped by the test file, with the advice to tag it.
+- `vitest-per-project` (vitest): a test-file skip is judged per test file and
+  vitest project.
+- `vitest-sharding` (vitest): the same shard file in two vitest projects is a
+  double claim; `--shard` is said out loud; a `describe.skip` around a call
+  still runs the call.
+
+The Bun check:
+
+- `check-sigkill` (Bun): a check killed with SIGKILL leaves its run folder; the
+  run goes on.
+- `bun-between-tests` (Bun): a failure between tests in a test file that claims nothing,
+  beside a scenario that failed as recorded, is hidden.
+- `bun-message` (Bun): a failure whose message Bun rewrites cannot be told
+  from the scenario's own.
+- `bun-foreign-run` (Bun): two checks at once in one project may refuse one
+  another.
+- `bun-filter-unmet` (Bun): *(no test yet)* a name filter that reaches only unmet scenarios
+  runs no end hook and exits 0.
+
+From earlier releases:
 
 - **Reporter output** (test counts, summary format) is each runtime's own.
+  `reporter-output` (Bun): Bun prints no line for a passing test when its
+  output is not a terminal.
 - **Permissions**: only Deno needs a flag (`--allow-read`).
 - **The empty-filter refusal is per test file.** A filter aimed at a scenario
   in another test file reddens this one. That is deliberate: aim the filter at
@@ -594,36 +1031,16 @@ Pass the same `wip` list and the same `manifest` to every shard.
   name-filtered run, a run of some files only, a bailed run, or a run with an
   unhandled error or a spec that failed to collect writes nothing and leaves an
   existing manifest untouched. On a full run a claimed feature with no part is a
-  named red, never a silently stale manifest, unless the test file itself
-  skipped tests (see below). A scenario body vitest runs a second time (`retry`, `repeats`)
+  named red, never a silently stale manifest. A scenario body vitest runs a second time (`retry`, `repeats`)
   withdraws its shard's part, so the directory's manifest is not written; the
   failing test says why, as on the single call.
 - **A directory with a problem writes no manifest.** Any red below, for a
   directory, also means the reporter leaves that directory's manifest alone.
-- **Scenarios the test file itself skips.** A wrapper around the test function
-  that turns some scenarios into `test.skip` on a host that cannot run them
-  means those shards never record every outcome. The whole-directory call on
-  such a host is green and writes no manifest; so does the shard run, in
-  exactly this shape and no other, on a full run: a claimed feature has no
-  part, **and** every check test of that test file's calls (the registry check,
-  the per-feature ratchet, the `only`/definer check, the wip orphan check where
-  the shard has it) ran and passed, **and** the scenarios with no recorded
-  outcome are exactly the scenarios the test file skipped. Two rules make
-  "exactly" strict. Each skipped test counts for one scenario only: the one
-  with the longest title its name starts with (the title itself, or the title,
-  a space and a suffix, which is how a wrapper renames); so a skipped
-  "alpha passes again" never explains "alpha passes". And a scenario counts as
-  skipped by the test file only if none of its own tests ran: if any test
-  credited to it ended passed or failed (an empty body, say), a skipped decoy
-  beside it explains nothing. A feature file's own `@skip` does not count.
-  Then the run is not red for it, the manifest is not written, and one line
-  says so, ending with how to refresh the manifest (a full run on a host that
-  runs every scenario). This is the one place where a green run stands without
-  a full account of every scenario: the note is how it says so, and the
-  manifest stays unwritten until a host runs every scenario. Anything else with
-  a missing part is a named red: a `describe.skip` around a shard, or a wrapper
-  that skips every test, skips the shard's own checks with the scenarios; an
-  unrelated `test.skip` in the file explains nothing.
+- **Scenarios the test file itself skips** are red under `untagged-skip`, in
+  a shard as in a whole-directory call, one line for each scenario, and the
+  manifest is not written (see [a scenario the test file skips is
+  red](#a-scenario-the-test-file-skips-is-red)). A shard whose own checks did
+  not run keeps its older line beside them. Skip on a host by a declared need.
 - **Red runs** (named in the output): a feature file in a sharded directory that
   no test file runs (full runs only); a feature file run by two test files, or by
   one test file in two vitest projects; a whole-directory call and shards over
@@ -796,6 +1213,13 @@ runner version the project pinned. It fills in the test file names.
   some files, or with a name filter, writes no run manifest: that is correct.
 - A second name filter is refused on node. A filter that ran no scenario is red:
   the selection is wrong, not the code.
+- On Bun, run the whole suite through `gnt-bun-test` when a call asks for a
+  manifest: a plain `bun test` full run is then red (`no-bun-check`). A
+  filtered `bun test -t` run needs no check.
+- Skip a scenario on a host only with a need tag (`@needs:<name>`, declared
+  with `need()`); a skip in the test file is red (`untagged-skip`).
+- A line `<place>: error[<name>]: <message>` ends with its fix; the README's
+  table of named refusals lists every name.
 - Run the whole suite once before handing work back.
 - During a stage run target-only mutants for what changed. Before a release run
   the full mutation table.
@@ -1064,6 +1488,142 @@ Two non-features by design, with no dedicated error: **Cucumber Expressions**
 reads as narrative; if that empties a scenario, the no-steps guard fires, so it
 still can't pass vacuously).
 
+## Named refusals
+
+Every refusal added in 0.13.0 carries a short fixed name and its place:
+
+```
+<place>: error[<name>]: <message>
+```
+
+The place is the feature file and line when the fault is in a feature file,
+and the file and line of the code when it is in step code or a declaration.
+Where the runner cannot find the place it says so ("The place of this ...
+could not be found.") and names no file. The message ends with its fix. A
+refusal at load also registers a failing test of its own, so no runtime can
+swallow it, and a refusal that user code catches still ends the run red. The
+run stops at the first refusal. Refusals that existed in 0.12.1 keep their
+words and have no name.
+
+| Name | What triggers it | The fix |
+|---|---|---|
+| `whole-sentence` | a regular-expression pattern without `^`, without `$`, with a `\|` outside every group, or with the multi-line flag (also as an inline `(?m:...)` group) | write it as the form the message shows |
+| `stateful-flag` | a pattern with the global (`g`) or sticky (`y`) flag | remove the flag |
+| `unreadable-pattern` | an object that looks like a regular expression whose source and flags cannot be read | pass a plain regular expression or an exact string |
+| `unreadable-handler` | a handler whose parameters cannot be read: a bound or native function, a Proxy, a class | pass a plain function, such as `(w, amount) => { ... }` |
+| `late-definition` | `define` after the registry's first lookup | define every step before the first scenario runs |
+| `invisible-character` | a feature file holds a character a reader cannot see for what it is (the message names line, column and character) | remove or replace it; build such a text in step code |
+| `not-utf8` | a feature file whose bytes are not valid UTF-8 | save the file as UTF-8 |
+| `duplicate-feature-name` | two feature files of one folder declare one feature name | give each feature file its own name |
+| `duplicate-test-name` | two scenarios of different files have one test name | rename one, avoiding ` :: ` inside a feature name or title |
+| `undeclared-need` | `@needs:<name>` names a need the call's `needs` do not declare | declare it once, or remove the tag |
+| `unused-need` | a declared need that no scenario of the folder carries | remove it, or tag the scenarios that need it |
+| `unexplained-need` | a need with no explanation, or one word | explain it in a sentence |
+| `undecided-need` | a need's check raised an error or answered other than `true` or `false` | make the check answer `true` or `false`, at once |
+| `duplicate-need` | one need declared twice | keep one declaration |
+| `invalid-need-name` | a need name a tag cannot spell | lowercase letters, digits and hyphens, beginning with a letter |
+| `near-miss-need-tag` | a tag word that looks like a need tag and is not one | write `@needs:<name>`, each tag after its own `@` |
+| `malformed-needs` | `everyNeedMet` given anything but `true` | leave it out, or pass `true` |
+| `host-lacks-need` | `everyNeedMet: true`, and a need's check answered no | give the host what it lacks, or stop declaring that it has every need |
+| `all-unmet` | no scenario ran: every one needs what this host lacks | run on a host that has the need, or choose other scenarios |
+| `untagged-skip` | the test file skipped a scenario that no need tag explains | tag it `@needs:<name>` and declare the need |
+| `pending-timer` | a timer still pending when the test file ended | await the work, or clear the timer before the scenario ends |
+| `unreported-worker` | a step started a worker whose failures the runtime cannot report | use the other kind of worker, or tag the scenario with a need |
+| `failure-outside-step` | a failure that did not come through a step | await or handle the work that failed; in a worker listener, call `event.preventDefault()` |
+| `early-exit` | the process ended with code 0 while a scenario ran or after one failed | remove the exit call, or let the step throw |
+| `unplaced-manifest` | a test file asked for a manifest and ended before every outcome was recorded | let that file's run reach its end |
+| `manifest-placing-failed` | the manifest could not be placed when the process ended | make the manifest's path one the process can write |
+| `foreign-pending-file` | a file under the pending file's name without the runner's mark | move or remove it |
+| `no-bun-check` | a full run with a manifest on Bun with no check running | run the tests through `gnt-bun-test` |
+| `bun-report-unchanged` | Bun's report has the hash it had before the run | make the report path one Bun can write |
+| `bun-report-missing` | the run wrote no report | create the report's folder, or change the path |
+| `bun-report-scenarios-differ` | the report cannot be read as Bun's JUnit report | one run at a time on a report |
+| `bun-foreign-run` | the pending file carries another run's id | run the tests again, one run at a time |
+| `bun-start-failed` | the check could not start (its configuration, its temporary folder) | the fix the message names |
+| `bun-exit-disagrees` | Bun's exit shows a failure the pending files do not explain | fix that failure, or move its test out of this run |
+| `bun-report-disagrees` | Bun's report and the runner's record disagree about a scenario's failure | find what failed while that scenario ran |
+| `bun-pending-file-changed` | the pending file's rows do not match its hash | leave the pending file alone while the tests run |
+| `bun-check-argument` | an argument, `BUN_OPTIONS` or a `bunfig.toml` setting the check does not accept | the fix the message names for it |
+| `bun-shared-manifest` | two test files of one run ask for one manifest | give each `runFeatures` call its own manifest |
+
+Not in this package: `copy-start-failed` and `copy-stopped` are the Rust
+runner's; `needs-disagree` is reserved and not built.
+
+### Whole-sentence patterns
+
+A regular-expression pattern is checked when it is defined. The whole-sentence
+check comes before the flag check, so a pattern with both faults meets
+`whole-sentence`, whose message says what the flag would do and shows a form
+that leaves it out. Every form a refusal shows is itself accepted by both
+checks. An inline modifier group that turns the multi-line flag on is the
+flag written another way and is refused; inline modifier groups need a
+JavaScript engine that has them. For a pattern whose body begins with a
+lookbehind or a non-word-boundary assertion, the message adds that nothing
+comes before a whole sentence. An exact string is accepted as it is.
+
+- A correct pattern written another way (two anchored alternatives joined by a
+  bar, anchors inside a group) is refused; the message says it may still be
+  correct.
+- The registry matches with a fresh built-in copy made from the source and
+  flags the check read; the object `find` returns is that copy, not the
+  object passed in. A Proxy or subclass that reports one source and would
+  match with another is matched as what it reports.
+- `StepRegistry.steps` is a read-only snapshot: a definition enters only
+  through `define`.
+
+### Handlers the guard cannot read
+
+`define` refuses a handler whose parameters cannot be read, after the
+pattern's two checks: the guard reads the handler's real source (never its own
+`toString`). A handler that is not a function is accepted at definition and
+fails when the step runs, as before. Limits: code that runs before the runner
+loads can replace `Function.prototype.toString`; Bun drops comments and may
+reformat a function's source, so the verdict is the same and the text differs.
+
+### Frozen definitions
+
+A registry is closed by its first lookup: `find` (also one that finds
+nothing), the registration of a feature's tests, `runSteps` or `executeSteps`
+(also on an empty list). Reading `StepRegistry.steps` is not a lookup. A
+`define` after it is `late-definition`, judged before the pattern checks. A
+tool that grew its registry between two runs must define everything first;
+a step that defines a step, and an async definer that defines after an
+`await`, meet the same refusal. A duck-typed registry (its own `find` and
+`steps`) is not frozen by the runner.
+
+### Refused characters and files that are not UTF-8
+
+A feature file read by `runFeatures`, `runFeatureFile` or a shard is refused
+when it holds one of 236 characters: bidirectional controls, zero-width and
+invisible characters, the tag characters, the space look-alikes (the Hangul
+fillers, the Braille blank, the Mongolian vowel separator), the Mongolian
+selectors `U+180B` to `U+180D` and `U+180F`, every control character except
+the tab and the line feed, and the format characters that are not shown. The
+variation selectors `U+FE00` to `U+FE0F` and `U+E0100` to `U+E01EF` are not
+refused. A flag emoji built from tag characters, and an emoji built with a
+zero-width joiner, are refused. A single leading byte-order mark is skipped.
+
+- The column counts from 1 in Unicode characters; a skipped byte-order mark
+  still takes column 1 of line 1; a tab is one column. An editor that counts
+  another way differs after an emoji, a combining accent or wide text.
+- A file whose bytes are not well-formed UTF-8 is `not-utf8`, naming the first
+  bad byte and its line (counted in line feed bytes); no byte is read as a
+  replacement character. A valid file that holds `U+FFFD` is accepted. A
+  UTF-16 or UTF-32 file with no mark and only ASCII letters is refused as
+  `U+0000`.
+- `parseFeature` and `lintFeature` take text, not bytes; `runFeature` and
+  `executeSteps` take an object already built and scan nothing. The list does
+  not follow later versions of Unicode.
+
+### Feature names and test names
+
+Two feature files of one folder with one feature name are refused at load,
+naming both files and lines; two scenarios of different files with one test
+name likewise. Names are compared as written: names that differ only in letter
+case are two names, and look-alike spellings and doubled spaces pass. With
+three files declaring one name, the refusal names the first two. Each vitest
+shard reads every file's names, also under `--shard`.
+
 ## The linter role — under someone else's runner
 
 Everything above assumes this is your runner. It doesn't have to be:
@@ -1206,6 +1766,19 @@ no exotic placeholder tricks) and the two parsers have nothing to disagree
 about; pin the version of this package, and the pinned version *is* your
 de-facto dialect version.
 
+### The step lint: what `rest-signature` reads
+
+`lintStepDefinitionSource` also sights a rest parameter in a step callback
+(`rest-signature`, warn; it blocks no run). The sightings are on rest forms in
+a `.define(` statement, in a function type taking a pattern and a callback,
+and in a type alias of a function type; the older sighting `(w, ...args) =>`
+still fires anywhere in a file, so a plain helper `function f(prefix, ...cols)
+{` is sighted too. A spread in a call or an array is not sighted. Sanction a
+sighting with `// step-lint: allow rest-signature -- <reason>`; inside a JSDoc
+block the marker is a line of the block that begins with ` * `.
+
+The rest-form lint (`rest-signature`) reads a rest parameter in a step callback and in a step callback's type, written in TypeScript or in a JSDoc `@typedef`, `@callback` or wrapper type of a step definer. It does not read: a multi-line signature or type alias a formatter writes, a generic default on a type alias, a callable object type, an interface call signature, a bare `define(` or bracket call whose callback is typed, a typed step function declared apart, a return type that holds parentheses, a wrapper with an optional callback, a leading parameter, a generic callback or the pattern written `string | RegExp`, a bare function type in `@type`, `@param` or `@returns`, the tags `@arg`, `@argument`, `@property` and `@satisfies`, the Closure `function(...)` type, an inline `/** @type {...} */ (x)` cast, a JSDoc type or a tag that spans or shares a line, and a marker written ` * // step-lint:`.
+
 ## When *not* to use this
 
 - You want tag-expression filtering, parallel workers, retries, HTML
@@ -1227,16 +1800,18 @@ The niche here is exactly: Gherkin on the runtime's built-in runner —
 
 | Export | Purpose |
 |---|---|
-| `runFeatures(dir, definers, { wip, manifest, only }?)` | **high-level runner**: discover every `.feature`, scoped registries, guard tests; `wip` takes basenames or `{ feature, scenarios }`; `manifest` opts into the [run manifest](#the-run-manifest); **one call per test file** (a second call is refused loudly); `only` makes it a [shard](#sharding-a-feature-directory-over-vitests-workers) (vitest, with the reporter) |
+| `runFeatures(dir, definers, { wip, manifest, only, needs, everyNeedMet }?)` | **high-level runner**: discover every `.feature`, scoped registries, guard tests; `wip` takes basenames or `{ feature, scenarios }`; `manifest` opts into the [run manifest](#the-run-manifest); **one call per test file** (a second call is refused loudly); `only` makes it a [shard](#sharding-a-feature-directory-over-vitests-workers) (vitest, with the reporter); `needs` takes the [host needs](#host-needs-a-scenario-this-host-cannot-run) declared with `need()`; `everyNeedMet: true` declares that this host has every need |
+| `need(name, explanation, check)` | declare one host need for the tag `@needs:<name>`: a sentence printed beside each scenario this host cannot run, and a check that answers `true` or `false` at once; pass the result in `needs` |
 | `parseFeature(text, filename?)` | parse → `{ feature, background, scenarios, outlines }`; throws `GherkinSyntaxError` |
 | `lintFeature(text, filename?)` | **linter**: dialect gate + spec lints as `{ rule, severity, line, message }[]` — pure text-in/findings-out, for use under another runner |
-| `lintStepDefinitionSource(text, filename?, config?)` | **step-source linter**: the other side of the contract — `unearned-absence` (literal-needle negations, every assertion dialect) and `rest-signature` sightings, warn-class, sanctioned by a statement-attached `// step-lint: allow <rule> -- <reason>` marker whose staleness is itself sighted; `config.rules` adds `{ pattern, reason }` pairs (all sharing the rule name `custom` — one `allow custom` marker sanctions every config rule on that statement). Scan everything your steps import — the field incident behind this rule came from files outside the lint's roots. |
-| `StepRegistry` | `.define(pattern, fn)` / `.find(text)`; optionally generic — [`StepRegistry<W>`](#typed-worlds-typescript-opt-in) types the world |
+| `lintStepDefinitionSource(text, filename?, config?)` | **step-source linter**: the other side of the contract — `unearned-absence` (literal-needle negations, every assertion dialect) and `rest-signature` sightings, warn-class, sanctioned by a statement-attached `// step-lint: allow <rule> -- <reason>` marker whose staleness is itself sighted; `config.rules` adds `{ pattern, reason }` pairs (all sharing the rule name `custom` — one `allow custom` marker sanctions every config rule on that statement). Scan everything your steps import — the field incident behind this rule came from files outside the lint's roots. It reads code and JSDoc blocks; see [what `rest-signature` reads](#the-step-lint-what-rest-signature-reads). |
+| `StepRegistry` | `.define(pattern, fn)` / `.find(text)`; `.steps` is a read-only snapshot; the first lookup closes the registry ([frozen definitions](#frozen-definitions)); optionally generic — [`StepRegistry<W>`](#typed-worlds-typescript-opt-in) types the world |
 | `Definer<W>`, `Registry<W>`, `StepFn<W>` *(types)* | the [typed-world](#typed-worlds-typescript-opt-in) seams; also re-exported by the vitest entry |
-| `executeSteps(steps, registry, world?)` | run a flat step list against a shared world (installs `world.defer`); every invocation passes the args-consumption check — produced vs declared, defaults refused, rest exempt |
+| `executeSteps(steps, registry, world?)` | run a flat step list against a shared world (installs `world.defer`); every invocation passes the args-consumption check — produced vs declared, defaults refused, rest exempt; it is a lookup, so define every step before the first one |
 | `runFeature(parsed, registry)` | register one runner test per scenario (`@skip`/`@todo` mapped; `@only`, duplicate titles, and unconsumed definitions → failing test; unbound → TODO) — the registry is one feature's, so a registry shared across files answers for full consumption in each |
 | `runFeatureFile(file, registry)` | read + parse + run a single `.feature` file |
 | `gherkin-node-test/vitest/reporter` *(default export)* | the vitest reporter that [sharding](#sharding-a-feature-directory-over-vitests-workers) and the filter guard on vitest need: add it to `reporters` in the vitest config; needs vitest 3.0 or newer |
+| `gnt-bun-test` *(command)* | on Bun, runs `bun test` under [the check that places the manifest](#bun-gnt-bun-test-and-the-check-after-the-tests); its arguments go to `bun test` |
 | `bindRunner(testFn)` | rebind `runFeature`/`runFeatureFile`/`runFeatures` to a method-form `test` function (`.skip`/`.todo`) — how [`gherkin-node-test/vitest`](#and-under-vitest--via-the-adapter) is built |
 | `DataTable` | cucumber-compatible step table: `raw` / `rows` / `hashes` / `rowsHash` / `transpose` |
 | `buildSnippet(text)` | paste-ready step definition for an unbound step (body throws) |
