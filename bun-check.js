@@ -484,6 +484,19 @@ function realSpelling(p) {
 }
 
 /**
+ * How a refusal names a path: its folders by their real spelling (realSpelling) and its own last part as it was
+ * given. Unit 28b (the review's F1): a manifest, config or test file that is itself a symbolic link is named as the
+ * user named it, not by its target; only a folder can be spelled otherwise than its real path on the hosts of
+ * unit 28 (a short name, a junction, a mapped drive). The join keys stay wholly real (realSpelling).
+ * @param {string} p
+ * @returns {string}
+ */
+function namedSpelling(p) {
+  const abs = path.resolve(p);
+  return path.join(realSpelling(path.dirname(abs)), path.basename(abs));
+}
+
+/**
  * Judge one run. Returns the refusal lines (sorted) and the manifests to
  * place, which is every claimed manifest when there is no line and no claim
  * was withheld, and none otherwise (D94).
@@ -495,28 +508,33 @@ function realSpelling(p) {
  */
 function judge(run) {
   const { runId, exit, report, claims, outcomes, pendings, skips = [] } = run;
-  // Paths are joined and named by one spelling, the real one (realSpelling).
+  // Paths are joined by one spelling, the real one (realSpelling), and named by their real folders and their own
+  // last part as given (namedSpelling).
   const cwd = realSpelling(run.cwd);
   /** @type {string[]} */
   const lines = [];
   /** @param {string} name @param {any} place @param {any} detail */
   const say = (name, place, detail) => { lines.push(`gherkin-node-test: ${refusalText(name, place, detail)}`); };
   /** @param {string} p */
-  const rel = (p) => path.relative(cwd, realSpelling(p)).split(path.sep).join('/');
+  const rel = (p) => path.relative(cwd, namedSpelling(p)).split(path.sep).join('/');
   // Zero claims: nothing is judged and nothing placed (part B1, question 14).
   if (claims.length === 0) return { lines: [], place: [], withheld: false };
 
   // Two test files of the run asking for one manifest (part B1, question 15).
-  /** @type {Map<string, Set<string>>} */
+  // Keyed by the real spelling; each keeps the spelling it was first given, to be named by (F1).
+  /** @type {Map<string, { given: string, files: Map<string, string> }>} */
   const byManifest = new Map();
   for (const c of claims) {
     const m = realSpelling(c.manifest);
-    byManifest.set(m, (byManifest.get(m) ?? new Set()).add(realSpelling(c.testFile)));
+    const entry = byManifest.get(m) ?? { given: c.manifest, files: new Map() };
+    const f = realSpelling(c.testFile);
+    if (!entry.files.has(f)) entry.files.set(f, c.testFile);
+    byManifest.set(m, entry);
   }
-  for (const [m, files] of byManifest) {
-    if (files.size > 1) say('bun-shared-manifest', null, { path: rel(m), files: [...files].map(rel).sort() });
+  for (const { given, files } of byManifest.values()) {
+    if (files.size > 1) say('bun-shared-manifest', null, { path: rel(given), files: [...files.values()].map(rel).sort() });
   }
-  const shared = (/** @type {Claim} */ c) => (byManifest.get(realSpelling(c.manifest))?.size ?? 0) > 1;
+  const shared = (/** @type {Claim} */ c) => (byManifest.get(realSpelling(c.manifest))?.files.size ?? 0) > 1;
 
   // Each claim's pending file: there, the runner's, this run's, unchanged.
   // Unit 13b, second read 3.1: a test file whose call asked for no manifest and which skipped a scenario said so; no
@@ -855,7 +873,7 @@ async function main(argv) {
       } catch (e) {
         placingFailed = true;
         console.error(`gherkin-node-test: ${refusalText('manifest-placing-failed',
-          featurePlace(path.relative(realSpelling(cwd), realSpelling(p.manifest)).split(path.sep).join('/')), { reason: failureFirstLine(e) })}`);
+          featurePlace(path.relative(realSpelling(cwd), namedSpelling(p.manifest)).split(path.sep).join('/')), { reason: failureFirstLine(e) })}`);
       }
     }
     return placingFailed && code === 0 ? 1 : code;

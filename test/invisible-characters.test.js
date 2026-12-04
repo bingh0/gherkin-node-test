@@ -13,6 +13,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { parseFeature, lintFeature, bindRunner, StepRegistry, executeSteps, GherkinSyntaxError, refusedCharacters } = require('../index');
 const cases = require('../fixtures/invisible-characters/cases.js');
+const { NODE_TEST } = require('../fixtures/child-env');
 
 const { REFUSED_CHARACTERS, findRefusedCharacter } = refusedCharacters;
 const ROOT = path.join(__dirname, '..');
@@ -385,7 +386,7 @@ test('the suite\'s own steps write into the scratch folder and leave no feature 
     const env = { ...process.env, GNT_INVISIBLE_SCRATCH: scratch };
     delete env.NODE_TEST_CONTEXT;
     delete env.NODE_OPTIONS;
-    const r = spawnSync('node', ['--test', path.join(ROOT, 'test', 'features-0.13.test.js')], { cwd: ROOT, encoding: 'utf8', env });
+    const r = spawnSync('node', [...NODE_TEST, path.join(ROOT, 'test', 'features-0.13.test.js')], { cwd: ROOT, encoding: 'utf8', env });
     // The gate of unit 15: the inner run was red once in seven whole-suite runs and the tail of its output did not name the
     // test that failed. The message now carries the inner run's failing lines first, then the tail.
     const failing = String(r.stdout).split('\n').filter((l) => /^\s*(\u2716|not ok)|AssertionError|error\[/.test(l)).join('\n').slice(0, 4000);

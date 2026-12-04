@@ -110,6 +110,30 @@ test('a full run through the check: placed; a run of bun test alone: no-bun-chec
   assert.deepStrictEqual(checked.tmp, [], 'the run folder is removed');
 });
 
+// Unit 28b (the review's F7): every other test of the check runs it with the reporter's host variables empty
+// (fixtures/child-env.js). A user's CI looks like this one: GITHUB_ACTIONS=true, CI=true, and no coding agent's
+// variable, so Bun prints its annotation lines. The check reads Bun's report file, not that print: it places the
+// manifest and ends with Bun's own code, 0 for a pass and 1 for a failing scenario.
+test('under GitHub Actions (GITHUB_ACTIONS=true, CI=true, no agent variable) the check places the manifest and ends with Bun\'s code', SLOW, () => {
+  const ON_CI = { GITHUB_ACTIONS: 'true', CI: 'true', CLAUDECODE: '', AGENT: '', REPL_ID: '' };
+  const two = 'Feature: counter\n  Scenario: the counter is saved\n    Given a bound step\n  Scenario: the counter is shown\n    Given another step\n';
+  /** @param {string} another the body of the second step */
+  const testFile = (another) => "const path = require('node:path');\nconst gnt = require('$INDEX');\n"
+    + `gnt.runFeatures(path.join(__dirname, 'features'), { counter: (reg) => { reg.define(/^a bound step$/, () => {}); reg.define(/^another step$/, () => { ${another} }); } }, `
+    + "{ manifest: path.join(__dirname, 'run-manifest.ndjson') });\n";
+  for (const [another, code, status] of /** @type {[string, number, string][]} */ ([['', 0, 'passed'], ["throw new Error('red');", 1, 'failed']])) {
+    const [run] = drive({ files: { 'features/counter.feature': two, 'counter.test.js': testFile(another), 'run-manifest.ndjson': SEED },
+      actions: [{ do: 'check', env: ON_CI }], read: ['run-manifest.ndjson', 'run-manifest.ndjson.pending'] }).results;
+    assert.match(run.out, /^::group::/m, `Bun printed for GitHub Actions (the host variables reached it):\n${run.out}`);
+    assert.doesNotMatch(run.out, /error\[[a-z0-9-]+\]/, run.out);
+    assert.strictEqual(run.status, code, run.out);
+    assert.strictEqual(run.files['run-manifest.ndjson'], '{"run-manifest":1}\n'
+      + '{"file":"features/counter.feature","title":"the counter is saved","status":"passed"}\n'
+      + `{"file":"features/counter.feature","title":"the counter is shown","status":"${status}"}\n`, run.out);
+    assert.strictEqual(run.files['run-manifest.ndjson.pending'], null, 'the pending file is gone once placed');
+  }
+});
+
 test('under --parallel each test file is accepted and each manifest placed (part B1, question 1)', SLOW, () => {
   const r = drive({ files: { 'counter/counter.feature': COUNTER, 'ledger/ledger.feature': LEDGER,
     'counter.test.js': suite('counter', 'counter/run-manifest.ndjson'), 'ledger.test.js': suite('ledger', 'ledger/run-manifest.ndjson') },
@@ -230,14 +254,24 @@ const STARTED = "const { test, afterAll } = require('bun:test');\nconst fs = req
 
 // Unit 28 (the first CI run, Windows): there the run did not go on. Neither its file "finished" nor a pending file
 // appeared in the 60 s the driver waits, and the earlier manifest was unchanged: the system ended Bun with the check
-// that started it. The limit this test pins (a run that outlives its killed check) is not one of that system, so the
-// test is declared not judged there, in the form of the suite's other limits of a system. A question for the owner.
-test('a check killed with SIGKILL while Bun runs: the run goes on, its pending file stays as its record, nothing is placed, and the run folder is left (a declared limit)', { ...SLOW, skip: process.platform === 'win32' ? 'on Windows a run does not outlive its killed check: the system ends Bun with it (seen in the first CI run), and SIGKILL is no signal there (not judged here: no Windows host)' : false }, () => {
+// that started it. Unit 28b (the review's F6): judged there by that known outcome, the safety a user relies on:
+// the run did not finish, no pending file, the earlier manifest unchanged. The run folder is not judged there (not
+// seen in the log). The driver waits its 60 s for "finished" before it reads, so the Windows branch takes about a
+// minute. DECIDED IN THE FIX ROUND (unit 28b): one test with a branch rather than a second test skipped elsewhere,
+// so the title and the DESIGN.md row that name it stay as they are. A question for the owner.
+test('a check killed with SIGKILL while Bun runs: the run goes on, its pending file stays as its record, nothing is placed, and the run folder is left (a declared limit)', SLOW, () => {
   const r = drive({ files: { 'features/counter.feature': COUNTER, 'run-manifest.ndjson': SEED, 'a.test.js': STARTED,
     'counter.test.js': suite('features', 'run-manifest.ndjson', "require('bun:test').afterAll(() => { require('node:fs').writeFileSync(path.join(__dirname, 'finished'), ''); });\n") },
   actions: [{ do: 'check-killed' }], read: ['run-manifest.ndjson', 'run-manifest.ndjson.pending'] });
   const [run] = r.results;
   assert.strictEqual(run.files['run-manifest.ndjson'], SEED, run.out);
+  if (process.platform === 'win32') {
+    // The system ends Bun with its killed check: the run does not go on.
+    assert.ok(!run.tree.includes('finished'), `the run went on after its check was killed:\n${run.out}`);
+    assert.strictEqual(run.files['run-manifest.ndjson.pending'], null, run.out);
+    return;
+  }
+  assert.ok(run.tree.includes('finished'), `the run did not go on:\n${run.out}`);
   assert.match(String(run.files['run-manifest.ndjson.pending']), /^\{"run-manifest-pending":1,"run":"[0-9a-f-]{36}","sha256":"[0-9a-f]{64}"\}\n\{"run-manifest":1\}\n/);
   assert.strictEqual(run.tmp.filter((n) => n.startsWith('gnt-bun-')).length, 1, `left: ${run.tmp}`);
 });

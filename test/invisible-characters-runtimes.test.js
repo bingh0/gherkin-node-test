@@ -15,7 +15,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const cases = require('../fixtures/invisible-characters/cases.js');
-const { plainReporterEnv } = require('../fixtures/child-env');
+const { plainReporterEnv, NODE_TEST } = require('../fixtures/child-env');
 
 const ROOT = path.join(__dirname, '..');
 const FIXTURES = path.join(ROOT, 'fixtures', 'invisible-characters');
@@ -32,7 +32,7 @@ function run(runtime, door, dir, caught = false) {
   delete env.NODE_TEST_CONTEXT;
   delete env.NODE_OPTIONS;
   /** @type {[string, string[]]} */
-  const [cmd, args] = runtime === 'node' ? ['node', ['--test', file]]
+  const [cmd, args] = runtime === 'node' ? ['node', [...NODE_TEST, file]]
     : runtime === 'bun' ? ['bun', ['test', file]]
       : runtime === 'deno' ? ['deno', ['test', '--no-check', '--allow-read', '--allow-env', file]]
         : ['node', [VITEST_BIN, 'run', '--config', path.join(FIXTURES, 'vitest.config.mjs'), file]];

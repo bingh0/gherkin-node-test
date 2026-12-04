@@ -11,6 +11,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const { StepRegistry, bindRunner } = require('../index');
+const { NODE_TEST } = require('../fixtures/child-env');
 
 const ROOT = path.join(__dirname, '..');
 const SELF = fs.readFileSync(__filename, 'utf8').split('\n');
@@ -419,7 +420,7 @@ test('a whole-sentence refusal at load is red on this runtime, with its name and
   const env = { ...process.env, NO_COLOR: '1' };
   delete env.NODE_TEST_CONTEXT;
   delete env.NODE_OPTIONS;
-  const args = isDeno ? ['test', '--no-check', '--allow-read', file] : isBun ? ['test', file] : ['--test', file];
+  const args = isDeno ? ['test', '--no-check', '--allow-read', file] : isBun ? ['test', file] : [...NODE_TEST, file];
   const r = spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8', env });
   const out = r.stdout + r.stderr;
   assert.ok(typeof r.status === 'number' && r.status !== 0, out);

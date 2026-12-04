@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { ROOT, OUT_DIR } = require('./world');
+const { NODE_TEST } = require('../../fixtures/child-env');
 
 const INDEX = path.join(ROOT, 'index.js');
 
@@ -45,7 +46,7 @@ function runSuite(w) {
     const env = { ...process.env, NO_COLOR: '1' };
     delete env.NODE_TEST_CONTEXT;
     delete env.NODE_OPTIONS;
-    const r = spawnSync('node', ['--test', 'suite.test.js'], { cwd: dir, encoding: 'utf8', env });
+    const r = spawnSync('node', [...NODE_TEST, 'suite.test.js'], { cwd: dir, encoding: 'utf8', env });
     if (r.error) throw new Error(`cannot run node: ${r.error.message}`);
     w.status = r.status;
     w.out = r.stdout + r.stderr;

@@ -23,6 +23,7 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { bindRunner, refusalFrame, manifestFiles } = require('../index');
 const { ChildRun } = require('./steps/world');
+const { NODE_TEST } = require('../fixtures/child-env');
 
 const ROOT = path.join(__dirname, '..');
 const OUT = path.join(ROOT, 'fixtures', '.manifest-out', 'core');
@@ -263,7 +264,7 @@ function nodeRun(entry) {
   delete env.NODE_TEST_CONTEXT;
   delete env.NODE_OPTIONS;
   return new Promise((resolve, reject) => {
-    const child = spawn('node', ['--test', entry], { cwd: ROOT, env });
+    const child = spawn('node', [...NODE_TEST, entry], { cwd: ROOT, env });
     let out = '';
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { out += d; });
@@ -358,7 +359,7 @@ test('D132, D148: a test file that catches the foreign-pending-file refusal is s
       const env = { ...process.env, NO_COLOR: '1' };
       delete env.NODE_TEST_CONTEXT;
       delete env.NODE_OPTIONS;
-      const args = runtime === 'node' ? ['--test', path.join(dir, 'run.entry.js')]
+      const args = runtime === 'node' ? [...NODE_TEST, path.join(dir, 'run.entry.js')]
         : ['test', '--no-check', '--allow-read', '--allow-env', `--allow-write=${dir}`, path.join(dir, 'run.entry.js')];
       const r = spawnSync(runtime, args, { cwd: ROOT, encoding: 'utf8', env });
       const out = `${r.stdout}\n${r.stderr}`;

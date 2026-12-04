@@ -5,7 +5,7 @@
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { ROOT, MANIFEST_DIR } = require('../outside/spawn');
-const { plainReporterEnv } = require('../child-env');
+const { plainReporterEnv, NODE_TEST, isolationNoneFlag } = require('../child-env');
 
 const VITEST_BIN = path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs');
 
@@ -31,9 +31,9 @@ function run(runtime, extra = {}, more = []) {
   if (two) runtime = runtime.slice(0, -' (two files)'.length);
   const files = two ? [`${FIX}/quiet.fixture.js`, file] : [file];
   /** @type {[string, string[]]} */
-  const [cmd, args] = runtime === 'Node' ? ['node', ['--test', file]]
-    : runtime === 'Node (force exit)' ? ['node', ['--test', '--test-force-exit', file]]
-      : runtime === 'Node (one process)' ? ['node', ['--test', '--test-isolation=none', ...files]]
+  const [cmd, args] = runtime === 'Node' ? ['node', [...NODE_TEST, file]]
+    : runtime === 'Node (force exit)' ? ['node', [...NODE_TEST, '--test-force-exit', file]]
+      : runtime === 'Node (one process)' ? ['node', [...NODE_TEST, isolationNoneFlag(), ...files]]
         : runtime === 'Node (direct)' ? ['node', [file]]
           : runtime === 'Bun' ? ['bun', ['test', ...files.map((f) => `./${f}`)]]
             : runtime.startsWith('vitest') ? ['node', [VITEST_BIN, 'run', '--config', `${FIX}/vitest.config.mjs`, ...more]]

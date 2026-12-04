@@ -22,6 +22,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { StepRegistry, parseFeature, executeSteps } = require('../../index.js');
 const { outPath, ROOT, showRefusal } = require('./world');
+const { NODE_TEST } = require('../../fixtures/child-env');
 
 const FROZEN = 'The set of definitions is frozen once matching has started.';
 const DEFINE_FIRST = 'Define every step before the first scenario runs.';
@@ -133,7 +134,7 @@ module.exports = (reg) => {
     const env = { ...process.env, NO_COLOR: '1' };
     delete env.NODE_TEST_CONTEXT;
     delete env.NODE_OPTIONS;
-    const r = spawnSync('node', ['--test', 'run.entry.js'], { cwd: dir, encoding: 'utf8', env });
+    const r = spawnSync('node', [...NODE_TEST, 'run.entry.js'], { cwd: dir, encoding: 'utf8', env });
     w.run = { status: r.status, out: r.stdout + r.stderr };
   });
 

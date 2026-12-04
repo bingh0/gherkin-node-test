@@ -20,6 +20,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { run, ROOT, MANIFEST_DIR } = require('../fixtures/early-exit/spawn');
 const { checkFixture } = require('../fixtures/bun-check/client');
+const { childNode } = require('../fixtures/child-env');
 const FIXTURE_DIR = 'fixtures/early-exit';
 
 const SAVED = 'Counter :: the counter is saved';
@@ -331,10 +332,20 @@ test('D18 on Deno: Deno.exit with the string "0" inside a step is red, naming th
 
 // 6.2: a scenario that timed out leaves its marker (its promise never settles); a later
 // scenario's exit is named by the later one.
+// Unit 28b (the second CI run): on Node 22 the case cannot be staged. A step whose promise has nothing pending
+// leaves the event loop empty, and Node 22 cancels the rest of the file at once ("Promise resolution is still
+// pending but the event loop has already resolved"), before the timeout and before the later scenario runs (measured,
+// Node 22.17.1; Node 23 and later wait for the timeout). Judged there by that known outcome: red, and no line of the
+// runner, as no process ended early.
 for (const [rt, flags] of /** @type {const} */ ([['Node', ['--test-timeout=300']], ['Bun', ['--timeout', '300']]])) {
   test(`D18 on ${rt}: an earlier scenario timed out and a later one ends the process: the line names the later one`, () => {
     const r = run(rt, { HANG_IN: 'set', EXIT_IN: 'saved' }, [...flags]);
     assert.notStrictEqual(r.status, 0, r.out);
+    if (rt === 'Node' && childNode()[0] < 23) {
+      assert.ok(r.out.includes('Promise resolution is still pending but the event loop has already resolved'), r.out);
+      assert.deepStrictEqual(early(r), []);
+      return;
+    }
     assert.deepStrictEqual(early(r), [whileLine(SAVED)]);
   });
 }

@@ -4,6 +4,7 @@
 // test/early-exit.test.js and test/steps/runs-that-end-early.steps.js.
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { NODE_TEST } = require('../child-env');
 
 const ROOT = path.join(__dirname, '..', '..');
 const FIX = 'fixtures/early-exit';
@@ -23,7 +24,7 @@ function run(runtime, extra = {}, flags = []) {
   delete env.NODE_OPTIONS;
   const file = `${FIX}/suite.fixture.js`;
   /** @type {[string, string[]]} */
-  const [cmd, args] = runtime === 'Node' ? ['node', ['--test', ...flags, file]]
+  const [cmd, args] = runtime === 'Node' ? ['node', [...NODE_TEST, ...flags, file]]
     : runtime === 'Node (direct)' ? ['node', [file]]
       : runtime === 'Bun' ? ['bun', ['test', ...flags, `./${file}`]]
         : runtime === 'Deno' ? ['deno', ['test', '--no-check', '--allow-read', '--allow-env', `--allow-write=${MANIFEST_DIR}`, file]]

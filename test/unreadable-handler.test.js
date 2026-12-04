@@ -14,6 +14,7 @@ const { spawnSync } = require('node:child_process');
 const { bindRunner, parseFeature, executeSteps, StepRegistry } = require('../index');
 const { ROOT } = require('./steps/world');
 const { describesMore, describesFewer } = require('../fixtures/handlers/describing');
+const { NODE_TEST } = require('../fixtures/child-env');
 
 const isBun = !!process.versions.bun;
 const isDeno = !!(/** @type {any} */ (globalThis).Deno?.version?.deno);
@@ -279,7 +280,7 @@ function spawnHere(rel, extra = {}) {
   delete env.NODE_TEST_CONTEXT;
   delete env.NODE_OPTIONS;
   const file = path.join(ROOT, rel);
-  const args = isDeno ? ['test', '--no-check', '--allow-read', '--allow-env', file] : isBun ? ['test', file] : ['--test', file];
+  const args = isDeno ? ['test', '--no-check', '--allow-read', '--allow-env', file] : isBun ? ['test', file] : [...NODE_TEST, file];
   const r = spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8', env });
   return { status: r.status, out: r.stdout + r.stderr };
 }

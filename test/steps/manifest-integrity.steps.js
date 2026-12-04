@@ -25,6 +25,7 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { bindRunner, manifestFiles } = require('../../index.js');
 const { runShardProject } = require('../../features/vitest/steps/shard-project.js');
+const { NODE_TEST } = require('../../fixtures/child-env');
 
 const ROOT = path.join(__dirname, '..', '..');
 const INDEX = path.join(ROOT, 'index.js');
@@ -135,7 +136,7 @@ function runOn(runtime, dir, filter) {
   const entry = path.join(dir, 'run.entry.js');
   /** @type {[string, string[]]} */
   const [cmd, args] = runtime === 'Node'
-    ? ['node', ['--test', ...(filter ? [`--test-name-pattern=${filter}`] : []), entry]]
+    ? ['node', [...NODE_TEST, ...(filter ? [`--test-name-pattern=${filter}`] : []), entry]]
     : ['deno', ['test', '--no-check', '--allow-read', '--allow-env', '--allow-run', `--allow-write=${dir}`,
       ...(filter ? ['--filter', filter] : []), entry]];
   const r = spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', env });

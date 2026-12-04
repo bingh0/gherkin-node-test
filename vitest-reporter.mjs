@@ -181,7 +181,9 @@ export default class GherkinNodeTestReporter {
     const sharded = this.staticFull === true ? claims.filter((c) => c.feature !== null && c.manifest) : [];
     const asked = [...new Set([...whole, ...sharded].map((c) => c.manifest))].sort();
     if (asked.length === 0) return;
-    for (const m of asked) console.error(`gherkin-node-test: ${refusalText('unplaced-manifest', null, { path: rel(m) })}`);
+    // Unit 28b (the second CI run, Windows): the path with `/` on every system, as part A1 writes a path (the log:
+    // "its manifest fixtures\.manifest-out\outside-4772\d134-whole-exit0.ndjson").
+    for (const m of asked) console.error(`gherkin-node-test: ${refusalText('unplaced-manifest', null, { path: rel(m).split(path.sep).join('/') })}`);
     if (code === 0) process.exitCode = 1;
   }
 

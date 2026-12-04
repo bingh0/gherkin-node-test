@@ -6,6 +6,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { NODE_TEST, isolationNoneFlag } = require('../child-env');
 
 const ROOT = path.join(__dirname, '..', '..');
 const FIX = 'fixtures/outside';
@@ -32,8 +33,8 @@ function run(runtime, extra = {}, more = []) {
   // DENO_ALLOW_RUN=1: Deno may start a child process.
   const allowRun = extra.DENO_ALLOW_RUN === '1' ? ['--allow-run'] : [];
   /** @type {[string, string[]]} */
-  const [cmd, args] = runtime === 'Node' ? ['node', ['--test', file]]
-    : runtime === 'Node (one process)' ? ['node', ['--test', '--test-isolation=none', ...files]]
+  const [cmd, args] = runtime === 'Node' ? ['node', [...NODE_TEST, file]]
+    : runtime === 'Node (one process)' ? ['node', [...NODE_TEST, isolationNoneFlag(), ...files]]
     : runtime === 'Node (direct)' ? ['node', [file]]
     : runtime === 'Bun' ? ['bun', ['test', `./${file}`]]
       : runtime === 'Deno' ? ['deno', ['test', '--no-check', '--allow-read', '--allow-env', ...allowRun, `--allow-write=${MANIFEST_DIR}`, file]]

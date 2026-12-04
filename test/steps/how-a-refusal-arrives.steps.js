@@ -22,6 +22,7 @@ const { bindRunner } = require('../../index.js');
 const { ROOT } = require('./world');
 const invisible = require('../../fixtures/invisible-characters/cases.js');
 const manifestIntegrity = require('./manifest-integrity.steps');
+const { NODE_TEST } = require('../../fixtures/child-env');
 
 /** @typedef {'Node' | 'Bun' | 'Deno' | 'vitest'} Runtime */
 
@@ -53,7 +54,7 @@ function runOn(runtime, file) {
   delete env.NODE_TEST_CONTEXT;
   delete env.NODE_OPTIONS;
   /** @type {[string, string[]]} */
-  const [cmd, args] = runtime === 'Node' ? ['node', ['--test', file]]
+  const [cmd, args] = runtime === 'Node' ? ['node', [...NODE_TEST, file]]
     : runtime === 'Bun' ? ['bun', ['test', file]]
       : runtime === 'Deno' ? ['deno', ['test', '--no-check', '--allow-read', file]]
         : ['node', [VITEST_BIN, 'run', '--config', path.join(FIXTURES, 'vitest.config.mjs'), file]];

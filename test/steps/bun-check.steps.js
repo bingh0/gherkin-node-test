@@ -17,6 +17,7 @@
 const assert = require('node:assert');
 const path = require('node:path');
 const { drive } = require('../../fixtures/bun-check/client.js');
+const { NODE_TEST } = require('../../fixtures/child-env');
 
 const MANIFEST = 'run-manifest.ndjson';
 const PENDING = `${MANIFEST}.pending`;
@@ -235,7 +236,7 @@ module.exports = (reg) => {
     // `watch`: every name created in the project while the check runs (D118).
     const actions = [{ do: 'check', watch: true }];
     // "byte-for-byte what Node writes": the same project under node --test.
-    if (w.expect?.code === 0 && !w.bun.config) actions.push({ do: 'remove', paths: [MANIFEST] }, { do: 'node', args: ['--test', './node.entry.js'] });
+    if (w.expect?.code === 0 && !w.bun.config) actions.push({ do: 'remove', paths: [MANIFEST] }, { do: 'node', args: [...NODE_TEST, './node.entry.js'] });
     if (actions.length > 1) w.bun.extra = { ...(w.bun.extra ?? {}), 'node.entry.js': NODE_ENTRY };
     runBun(w, actions);
   });

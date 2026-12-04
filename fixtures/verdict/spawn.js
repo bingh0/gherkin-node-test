@@ -5,6 +5,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
+const { NODE_TEST } = require('../child-env');
 
 const ROOT = path.join(__dirname, '..', '..');
 const FIX = 'fixtures/verdict';
@@ -28,7 +29,7 @@ function run(runtime) {
   const junitDir = runtime === 'Bun' ? fs.mkdtempSync(path.join(ROOT, 'fixtures', '.manifest-out', `verdict-${process.pid}-`)) : null;
   const junit = junitDir ? path.join(junitDir, 'report.xml') : '';
   /** @type {[string, string[]]} */
-  const [cmd, args] = runtime === 'Node' ? ['node', ['--test', file]]
+  const [cmd, args] = runtime === 'Node' ? ['node', [...NODE_TEST, file]]
     : runtime === 'Bun' ? ['bun', ['test', `./${file}`, '--reporter=junit', `--reporter-outfile=${junit}`]]
       : runtime === 'Deno' ? ['deno', ['test', '--no-check', '--allow-read', '--allow-env', file]]
         : ['node', [VITEST_BIN, 'run', '--config', `${FIX}/vitest.config.mjs`, '--reporter=verbose']];

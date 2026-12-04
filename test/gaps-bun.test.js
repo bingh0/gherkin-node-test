@@ -61,7 +61,7 @@ test('Bun gap "reporter output off a terminal": under a coding agent\'s variable
   const agent = bun({ AGENT: '1' });
   assert.ok(agent.includes('(fail) Verdict :: fails at its step'), `a failing test prints its line:\n${agent}`);
   assert.ok(!agent.includes('(pass) Verdict :: plain pass'),
-    `${closed('reporter output off a terminal', 'Bun prints no line for a pass off a terminal (the verdict oracle reads its JUnit report instead; drop that branch of verdictOf)')}\n${agent}`);
+    `${closed('reporter output off a terminal', 'Bun prints no line for a pass under a coding agent\'s variable (the verdict oracle reads its JUnit report instead; drop that branch of verdictOf)')}\n${agent}`);
   // The control: the variable is the cause. Without it the same run, off a terminal, prints the pass.
   const plain = bun({});
   assert.ok(plain.includes('(fail) Verdict :: fails at its step'), `a failing test prints its line:\n${plain}`);

@@ -16,6 +16,7 @@ const os = require('node:os');
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const { StepRegistry, runFeatureFile } = require('../index');
+const { NODE_TEST } = require('../fixtures/child-env');
 
 const isBun = !!process.versions.bun;
 const isDeno = !!(/** @type {any} */ (globalThis).Deno?.version?.deno);
@@ -79,7 +80,7 @@ function runFixture(fixture, mode = {}) {
     : isBun
       ? ['test', ...(mode.runTodo ? ['--todo'] : []),
         ...(mode.filter !== undefined ? ['-t', mode.filter] : []), ...files]
-      : ['--test', ...(mode.nodeFlags || []),
+      : [...NODE_TEST, ...(mode.nodeFlags || []),
         ...(mode.filter !== undefined ? [`--test-name-pattern=${mode.filter}`] : []), ...files];
   const junit = isBun && mode.names ? path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gnt-junit-')), 'junit.xml') : null;
   if (junit) args.splice(1, 0, '--reporter=junit', `--reporter-outfile=${junit}`);

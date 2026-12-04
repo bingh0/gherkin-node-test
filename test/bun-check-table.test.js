@@ -298,6 +298,42 @@ test('a working folder spelled otherwise than its real path (a link): the report
     // And the other way about: the claim by the link, the folder by its real path.
     const byLink = { ...c, testFile: path.join(link, 'pass', 'claimed.test.js'), manifest: path.join(link, 'm.ndjson') };
     expect({ ...input('pass', [byLink], { [SCENARIO]: 'passed' }), cwd: real }, AG);
+    // Unit 28b (the review's F2): a manifest by the link in a folder that is not there yet (a first run) has no real
+    // path of its own; the nearest folder above that is there is made real, so the line names it from the folder.
+    const firstRun = { ...byLink, manifest: path.join(link, 'out', 'm.ndjson') };
+    const unplaced = check.judge({ ...input('pass', [firstRun], { [SCENARIO]: 'passed' }, { pending: { [firstRun.manifest]: { kind: 'none' } } }), cwd: real })
+      .lines.filter((/** @type {string} */ l) => l.includes('error[unplaced-manifest]'));
+    assert.strictEqual(unplaced.length, 1, unplaced.join('\n'));
+    assert.ok(unplaced[0].includes(' pass/claimed.test.js asked for the manifest out/m.ndjson '), unplaced[0]);
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+// Unit 28b (the review's F1): only the folders are made real. A manifest or a test file that is itself a symbolic
+// link is named as the runner was given it, not by its target: a refusal names the file the user named.
+test('a manifest and a test file that are themselves links are named as given, not by their targets', { skip: isDeno ? 'symlinks cannot be granted to a path-scoped Deno run' : NO_SYMLINKS }, () => {
+  const fs = require('node:fs');
+  const out = path.join(__dirname, '..', 'fixtures', '.manifest-out');
+  fs.mkdirSync(out, { recursive: true });
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(out, 'linked-')));
+  try {
+    const project = path.join(base, 'project');
+    const shared = path.join(base, 'shared');
+    fs.mkdirSync(project); fs.mkdirSync(shared);
+    fs.writeFileSync(path.join(shared, 'run-manifest.ndjson'), '{"run-manifest":1}\n');
+    fs.writeFileSync(path.join(shared, 'a.test.js'), '');
+    fs.symlinkSync(path.join(shared, 'run-manifest.ndjson'), path.join(project, 'run-manifest.ndjson'));
+    fs.symlinkSync(path.join(shared, 'a.test.js'), path.join(project, 'a.test.js'));
+    const run = {
+      runId: RUN, cwd: project, exit: { code: 0, signal: null },
+      report: { path: path.join(project, 'report.xml'), config: null, before: null, after: null, text: null, folder: true },
+      claims: [{ id: 'c0', testFile: path.join(project, 'a.test.js'), manifest: path.join(project, 'run-manifest.ndjson'),
+        features: ['counter'], scenarios: [], checks: [] }],
+      outcomes: { c0: { state: 'pending', checks: {}, failures: {} } },
+      pendings: {},
+    };
+    const lines = check.judge(run).lines.filter((/** @type {string} */ l) => l.includes('error[unplaced-manifest]'));
+    assert.strictEqual(lines.length, 1, lines.join('\n'));
+    assert.ok(lines[0].includes(': a.test.js asked for the manifest run-manifest.ndjson '), lines[0]);
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 

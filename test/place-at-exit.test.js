@@ -89,9 +89,15 @@ test('Deno gap: a Node-kind worker\'s failure reaches no listener of the runner,
 // Unit 10 (D155): this row pinned the timer as left to unit 10, green with this
 // run's manifest. The timer is now judged pending when the file ends: red, one
 // pending-timer line, the earlier manifest unchanged; it still never runs.
-test('Deno ends the test file before a timer of 30 ms the last scenario leaves runs: red as a pending timer, the earlier manifest unchanged', () => {
-  const m = manifestFor('late-Deno-timer-30', true);
-  const r = run('Deno', { FAIL_HOW: 'timer', FAIL_IN: 'shown', FAIL_WHEN: 'after', FAIL_DELAY: '30', MANIFEST: m });
+// Unit 28b (the second CI run, the Bun lane on Windows): with a timer of 30 ms this was a race with the host's speed.
+// There more than 30 ms passed between the last scenario and the runner's judgement at the file's end, the timer ran
+// ("FIXTURE: the failing work runs", then failure-outside-step "while no scenario was running"), and the row's case
+// was not staged. The timer is now one of 5 s, as the Bun row of test/outside.test.js (unit 28): Deno does not wait
+// for it, so the run takes no longer. Node's run, which shows the fixture's needle is right, keeps 30 ms: Node waits
+// for the timer and runs it.
+test('Deno ends the test file before a timer of 5 s the last scenario leaves runs: red as a pending timer, the earlier manifest unchanged', () => {
+  const m = manifestFor('late-Deno-timer-5s', true);
+  const r = run('Deno', { FAIL_HOW: 'timer', FAIL_IN: 'shown', FAIL_WHEN: 'after', FAIL_DELAY: '5000', MANIFEST: m });
   assert.notStrictEqual(r.status, 0, r.out);
   // The fixture says when the failing work runs: on Node it does (the
   // needle is right), on Deno it never does.

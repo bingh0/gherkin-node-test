@@ -16,6 +16,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const { bindRunner, runFeature, parseFeature, StepRegistry } = require('../../index.js');
+const { NODE_TEST } = require('../../fixtures/child-env');
 
 const ROOT = path.join(__dirname, '..', '..');
 const OUT_DIR = path.join(ROOT, 'fixtures', '.manifest-out', 'intent');
@@ -236,7 +237,7 @@ function spawnFixture(fixture, filter) {
     ? ['test', '--no-check', '--allow-read', ...(filter === undefined ? [] : ['--filter', filter]), file]
     : isBun
       ? ['test', file, ...(filter === undefined ? [] : ['-t', filter])]
-      : ['--test', ...(filter === undefined ? [] : [`--test-name-pattern=${filter}`]), file];
+      : [...NODE_TEST, ...(filter === undefined ? [] : [`--test-name-pattern=${filter}`]), file];
   const r = spawnSync(process.execPath, args, { encoding: 'utf8', env });
   return { status: r.status, out: r.stdout + r.stderr };
 }

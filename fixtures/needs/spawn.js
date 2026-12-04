@@ -9,6 +9,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { NODE_TEST } = require('../child-env');
 
 const ROOT = path.join(__dirname, '..', '..');
 const OUT = path.join(ROOT, 'fixtures', '.manifest-out');
@@ -161,7 +162,7 @@ function runCase(runtime, c) {
     if (runtime === 'Bun') {
       r = bunTest([...files, ...more], { cwd: dir, env });
     } else {
-      const [cmd, args] = runtime === 'Node' ? ['node', ['--test', ...more, ...files]]
+      const [cmd, args] = runtime === 'Node' ? ['node', [...NODE_TEST, ...more, ...files]]
         : runtime === 'Deno' ? ['deno', ['test', '--no-check', '--allow-read', '--allow-env', '--allow-run', '--allow-write=.', ...more, ...files]]
           : ['node', [VITEST_BIN, 'run', '--config', 'vitest.config.mjs', ...more, ...subset]];
       r = spawnSync(cmd, args, { cwd: dir, encoding: 'utf8', env, timeout: 120000 });

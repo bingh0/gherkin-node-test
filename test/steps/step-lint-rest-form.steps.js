@@ -18,6 +18,7 @@ const { pathToFileURL } = require('node:url');
 const { spawnSync } = require('node:child_process');
 const { lintStepDefinitionSource } = require('../../index.js');
 const { ROOT } = require('./world');
+const { NODE_TEST, stripTypesFlags } = require('../../fixtures/child-env');
 
 // A rest parameter is written in two pieces inside every string of this file:
 // the step lint reads its source text, and a whole rest form in a string would
@@ -107,7 +108,7 @@ function runSuiteOn(runtime) {
         + `const { runFeatures } = require(${runnerPath});\n`
         + `test('the suite', () => {});\n`
         + `runFeatures(${dirLiteral}, { rest: ${steps} });\n`);
-      command = runtime === 'Node' ? ['node', ['--test', entry]]
+      command = runtime === 'Node' ? ['node', [...stripTypesFlags(), ...NODE_TEST, entry]]
         : runtime === 'Bun' ? ['bun', ['test', entry]]
           : ['deno', ['test', '--no-check', '--allow-read', `--allow-write=${dir}`, entry]];
     }

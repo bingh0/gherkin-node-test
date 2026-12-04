@@ -16,6 +16,7 @@ const { StepRegistry, bindRunner, parseFeature, executeSteps, runFeature, refusa
 
 const { REFUSAL_NAMES, refusalText } = refusalFrame;
 const { showRefusal } = require('./steps/world');
+const { NODE_TEST } = require('../fixtures/child-env');
 
 // A refusal raised on a hand-built registry is on record, and the record turns
 // the process red unless a run shows it (D148). A test that raised one on
@@ -176,7 +177,7 @@ test('D14, D148: an @todo scenario whose step defines late is not declared debt:
   const env = { ...process.env, NO_COLOR: '1', GNT_FIXTURE_MANIFEST: manifest };
   delete env.NODE_TEST_CONTEXT;
   delete env.NODE_OPTIONS;
-  const r = spawnSync('node', ['--test', path.join(FIXTURES, 'step-todo.fixture.js')], { cwd: ROOT, encoding: 'utf8', env });
+  const r = spawnSync('node', [...NODE_TEST, path.join(FIXTURES, 'step-todo.fixture.js')], { cwd: ROOT, encoding: 'utf8', env });
   const all = r.stdout + r.stderr;
   assert.notStrictEqual(r.status, 0, all);
   assert.ok(all.includes('error[late-definition]: /^the counter is (\\d+)$/'), all);
@@ -294,7 +295,7 @@ function runOn(runtime) {
   delete env.NODE_OPTIONS;
   const file = path.join(FIXTURES, runtime === 'vitest' ? 'step-catches.vitest-spec.mjs' : 'step-catches.fixture.js');
   /** @type {[string, string[]]} */
-  const [cmd, args] = runtime === 'Node' ? ['node', ['--test', file]]
+  const [cmd, args] = runtime === 'Node' ? ['node', [...NODE_TEST, file]]
     : runtime === 'Bun' ? ['bun', ['test', file]]
       : runtime === 'Deno' ? ['deno', ['test', '--no-check', '--allow-read', file]]
         : ['node', [VITEST_BIN, 'run', '--config', path.join(FIXTURES, 'vitest.config.mjs'), file]];

@@ -210,7 +210,14 @@ test('declared limit (D160): node:test run() with isolation none and testNamePat
       + "s.on('test:stdout', (e) => process.stdout.write(e.message)); s.on('test:stderr', (e) => process.stdout.write(e.message)); s.on('data', () => {});\n");
     const go = (/** @type {string} */ iso) => require('node:child_process').spawnSync(process.execPath, ['run.js', iso], { cwd: dir, encoding: 'utf8' });
     const none = go('none');
-    assert.ok(none.status !== 0 && (none.stdout + none.stderr).includes('"Alpha :: two passes"'), none.stdout + none.stderr);
+    if (Number(process.versions.node.split('.')[0]) < 23) {
+      // Unit 28b (the second CI run, Node 22.17): Node 22 does not apply testNamePatterns under isolation none, so
+      // no scenario is left out, both run, and the manifest holds both (measured, Node 22.17.1). Judged by that.
+      assert.strictEqual(none.status, 0, none.stdout + none.stderr);
+      assert.match(fs.readFileSync(path.join(dir, 'm.ndjson'), 'utf8'), /"title":"two passes","status":"passed"/);
+    } else {
+      assert.ok(none.status !== 0 && (none.stdout + none.stderr).includes('"Alpha :: two passes"'), none.stdout + none.stderr);
+    }
     const process_ = go('process');
     assert.ok(!(process_.stdout + process_.stderr).includes('untagged-skip'), process_.stdout + process_.stderr);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }

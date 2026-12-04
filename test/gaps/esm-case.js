@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const url = require('node:url');
+const { NODE_TEST } = require('../../fixtures/child-env');
 
 const ROOT = path.join(__dirname, '..', '..');
 const FEATURE = 'Feature: Sandboxed\n  Scenario: a sandboxed run is confined\n    Given a thing\n';
@@ -41,7 +42,7 @@ function runStaticEsm(runtime, mod, order = 'runner-first') {
     const env = { ...process.env, NO_COLOR: '1' };
     delete env.NODE_TEST_CONTEXT;
     delete env.NODE_OPTIONS;
-    const [cmd, args] = runtime === 'Node' ? ['node', ['--test', file]]
+    const [cmd, args] = runtime === 'Node' ? ['node', [...NODE_TEST, file]]
       : runtime === 'Bun' ? ['bun', ['test', './run.test.mjs']]
         : ['deno', ['test', '--allow-read', '--allow-env', '--no-check', file]];
     const r = spawnSync(cmd, args, { cwd: dir, env, encoding: 'utf8', timeout: 120000 });

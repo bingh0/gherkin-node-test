@@ -15,6 +15,7 @@ const { StepRegistry, bindRunner, parseFeature, executeSteps, refusalFrame } = r
 
 const { REFUSAL_NAMES, refuse, refusalText, featurePlace, callerPlace, sameFile } = refusalFrame;
 const vm = require('node:vm');
+const { NODE_TEST } = require('../fixtures/child-env');
 const ROOT = path.join(__dirname, '..');
 const SELF = fs.readFileSync(__filename, 'utf8').split('\n');
 const isBun = !!process.versions.bun;
@@ -212,12 +213,13 @@ test('the runner tells its own file in a stack frame however a runtime spells it
 
 // Unit 28 (the first CI run): this spelling was asserted in the test above, on every system. A file URL is read by the
 // system's own rule (url.fileURLToPath), and on Windows one with no drive letter is not a path: no runtime gives a
-// frame so there. Declared in the form of the suite's other limits of a system.
-test('the runner tells its own file in a stack frame spelled as a file URL with no drive letter (the POSIX shape)',
-  { skip: process.platform === 'win32' ? 'a file URL with no drive letter is not a path on Windows: url.fileURLToPath refuses it, and no runtime spells a frame so there (not judged here: no Windows host)' : false }, () => {
-    assert.ok(sameFile('file:///home/u/repo/index.js', '/home/u/repo/index.js'));
-    assert.strictEqual(sameFile('file:///home/u/repo/other.js', '/home/u/repo/index.js'), false);
-  });
+// frame so there. Unit 28b (the review's F5): judged on every system, Windows by its known outcome. There
+// url.fileURLToPath refuses the URL, sameFile keeps it as it is, and the answer is false, with no throw (seen in the
+// first CI run on Node, Bun and Deno: "actual: false").
+test('the runner tells its own file in a stack frame spelled as a file URL with no drive letter (the POSIX shape; on Windows: not the same file, no throw)', () => {
+  assert.strictEqual(sameFile('file:///home/u/repo/index.js', '/home/u/repo/index.js'), process.platform !== 'win32');
+  assert.strictEqual(sameFile('file:///home/u/repo/other.js', '/home/u/repo/index.js'), false);
+});
 
 test('a regular expression from another realm without g or y is accepted and binds', () => {
   const reg = new StepRegistry();
@@ -305,7 +307,7 @@ function runHere(fixture, filter) {
   const f = filter === undefined ? [] : filter;
   const args = isDeno ? ['test', '--no-check', '--allow-read', ...(filter === undefined ? [] : ['--filter', filter]), file]
     : isBun ? ['test', file, ...(filter === undefined ? [] : ['-t', filter])]
-      : ['--test', ...(filter === undefined ? [] : [`--test-name-pattern=${f}`]), file];
+      : [...NODE_TEST, ...(filter === undefined ? [] : [`--test-name-pattern=${f}`]), file];
   const r = spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8', env });
   return { status: r.status, out: r.stdout + r.stderr };
 }

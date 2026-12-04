@@ -6,20 +6,24 @@
 //
 // Three patterns took time that grew with the square of a line's length
 // (measured before the fix, on a line of 60,000 characters: about 2 s each;
-// at the 150,000 of these tests, about 13 s):
+// at 150,000, 7 to 14 s; at the 360,000 of these tests, about 38 to 40 s):
 //  - the placeholders of a Scenario Outline, `<name>`, on a text of many `<`
 //    and no `>`;
 //  - a step file's documentation comment, read for `step-lint:` and for a
 //    tag, on a line of many spaces.
 // Each test gives such a line and a limit of 5 s, far above the few
 // milliseconds a linear reading takes and far below the square's time, so
-// that load on the machine decides nothing. Beside them, the readings are
+// that load on the machine decides nothing. Unit 28b (the review's F3): at
+// 150,000 the reverted code was red at only about 1.35 times the limit, so a
+// host 1.4 times faster would have passed it; at 360,000 the square's time is
+// about 8 times the limit, and the linear reading still takes under 50 ms.
+// Beside them, the readings are
 // held to what they read before, on short texts.
 const test = require('node:test');
 const assert = require('node:assert');
 const { parseFeature, lintStepDefinitionSource } = require('../index.js');
 
-const N = 150000;
+const N = 360000;
 const LIMIT_MS = 5000;
 
 /** @param {() => void} fn @returns {number} the milliseconds it took */
