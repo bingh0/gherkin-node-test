@@ -43,7 +43,8 @@ const DIFFERENCES = [
 
 /** The README's section of differences, from its heading to the next heading. */
 function differencesSection() {
-  const text = fs.readFileSync(path.join(__dirname, '..', '..', 'README.md'), 'utf8');
+  // A checkout on Windows may write the file with CRLF line ends: read as LF.
+  const text = fs.readFileSync(path.join(__dirname, '..', '..', 'README.md'), 'utf8').replace(/\r\n/g, '\n');
   const start = text.indexOf('\n### What still differs between runtimes\n');
   assert.ok(start >= 0, 'README.md has the section "What still differs between runtimes"');
   const rest = text.slice(start + 1);

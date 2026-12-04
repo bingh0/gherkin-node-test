@@ -64,7 +64,8 @@ test('every refusal name of REFUSAL_NAMES has one complete admission record of 0
   const table = refusalFrame.REFUSAL_NAMES;
   const names = Object.keys(table);
   assert.ok(names.length > 0, 'REFUSAL_NAMES is empty: the table was not read');
-  const records = recordsOf(fs.readFileSync(DOC, 'utf8'));
+  // A checkout on Windows may write the file with CRLF line ends: read as LF.
+  const records = recordsOf(fs.readFileSync(DOC, 'utf8').replace(/\r\n/g, '\n'));
   const byName = (/** @type {string} */ name) => records.filter((r) => r.name === name);
   const problems = [];
   for (const name of names) {

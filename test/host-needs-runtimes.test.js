@@ -7,6 +7,7 @@
 // changes nothing.
 const test = require('node:test');
 const assert = require('node:assert');
+const path = require('node:path');
 const { runCase, feature, RUNTIMES, ROOT } = require('../fixtures/needs/spawn');
 
 const INDEX = JSON.stringify(`${ROOT}/index.js`);
@@ -108,7 +109,9 @@ test('a need tag above a Feature, a Scenario and a Scenario Outline is read as a
   for (const rt of RUNTIMES) {
     const r = runCase(rt, { features: { 'sandbox.feature': AT.examples('@needs:sandbox') }, ...suite(CALL(`{ needs: require('./needs.cjs') }`), [SANDBOX]) });
     assert.notStrictEqual(r.status, 0, rt);
-    assert.ok(r.out.includes('features/sandbox.feature:5: tags (@needs:sandbox) must immediately precede Feature:, Scenario:, or Scenario Outline:'), `${rt}:\n${r.out}`);
+    // A refusal of 0.12.1, kept as it was (D79): it names the file as the system joins the folder and the name, so with
+    // a backslash on Windows (unit 28, the first CI run; a named refusal of 0.13.0 names its place with `/`, part A1).
+    assert.ok(r.out.includes(`${path.join('features', 'sandbox.feature')}:5: tags (@needs:sandbox) must immediately precede Feature:, Scenario:, or Scenario Outline:`), `${rt}:\n${r.out}`);
   }
 });
 

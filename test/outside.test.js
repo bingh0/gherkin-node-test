@@ -319,7 +319,7 @@ test('Bun gap: a failure while a scenario runs reaches no listener of the runner
 });
 
 // Fix round after the first review (F6): the row that stood here held no
-// failure (its timer of 50 ms never runs). It is now named for what it pins, and
+// failure (its timer, then of 50 ms, never runs). It is now named for what it pins, and
 // a failure that really lands after the last test is measured beside it.
 const FIRED = /FIXTURE: the failing work runs/;
 /** The runner's pending-timer lines (unit 10). @param {{ out: string }} r */
@@ -327,9 +327,13 @@ const pendingTimer = (r) => r.out.split('\n').filter((l) => l.includes('error[pe
 
 // Unit 10 (D155): these two rows pinned a timer the last step leaves as green
 // on Bun, left to unit 10. It is now judged pending when the file ends.
-test('Bun: a timer of 50 ms the last step leaves never runs, as Bun ends the file first: red as a pending timer, the earlier manifest unchanged', () => {
+// Unit 28 (the first CI run): the timer was one of 50 ms, and "never runs" then held only where Bun ends its process
+// within 50 ms of the file's end. On the Windows host of CI it did not: the timer ran, after the pending-timer line.
+// What is pinned is a timer still pending when Bun ends, whatever the host's speed: the timer is now one of 5 s
+// (Bun does not wait for it: the test takes no longer).
+test('Bun: a timer of 5 s the last step leaves never runs, as Bun ends the file first: red as a pending timer, the earlier manifest unchanged', () => {
   const m = manifestFor('bun-pending', true);
-  const r = run('Bun', { FAIL_HOW: 'timer', FAIL_IN: 'shown', FAIL_WHEN: 'after', FAIL_DELAY: '50', MANIFEST: m });
+  const r = run('Bun', { FAIL_HOW: 'timer', FAIL_IN: 'shown', FAIL_WHEN: 'after', FAIL_DELAY: '5000', MANIFEST: m });
   assert.doesNotMatch(r.out, FIRED, 'the timer never ran');
   assert.deepStrictEqual(outside(r), []);
   assert.notStrictEqual(r.status, 0, r.out);

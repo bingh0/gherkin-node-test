@@ -3,6 +3,7 @@
 // fixtures/bun-check/client.js -- start drive.js (see there) and read its answer.
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { plainReporterEnv } = require('../child-env');
 
 /**
  * @typedef {{ status: number | null, signal: string | null, out: string, tree: string[],
@@ -15,7 +16,8 @@ const { spawnSync } = require('node:child_process');
  * @returns {{ project: string, results: DriveResult[] }}
  */
 function drive(spec) {
-  const env = { ...process.env };
+  // The driver's runs inherit this: the tests read what Bun prints, its plain print (see ../child-env.js).
+  const env = plainReporterEnv(process.env);
   delete env.NODE_TEST_CONTEXT;
   delete env.NODE_OPTIONS;
   const r = spawnSync('node', [path.join(__dirname, 'drive.js')], { input: JSON.stringify(spec), encoding: 'utf8', env,

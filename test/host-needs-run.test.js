@@ -31,7 +31,8 @@ test('a scenario whose need this host lacks is not run, is reported with the nee
     const r = run(rt, { features: { 'sandbox.feature': FEATURE(['@needs:sandbox']) + COUNTER }, files: needsFile([sandbox('false')]), body: call('') });
     assert.strictEqual(r.status, 0, `${rt}:\n${r.out}`);
     // vitest hides the console of a passing test: the line reaches a vitest run through the reporter's notes (claims).
-    assert.match(r.out, /sandbox\.feature:3: unmet: "Sandboxed :: a sandboxed run is confined" was not run on this host\. It needs sandbox: These scenarios start a sandbox, and this host cannot make one\./, rt);
+    // The whole line, from its start: the file is named with `/` on every system (part A1; unit 28).
+    assert.match(r.out, /^gherkin-node-test: features\/sandbox\.feature:3: unmet: "Sandboxed :: a sandboxed run is confined" was not run on this host\. It needs sandbox: These scenarios start a sandbox, and this host cannot make one\./m, `${rt}:\n${r.out}`);
     if (rt !== 'vitest') assert.strictEqual(r.out.split('gnt-needs: ran').length - 1, 1, `${rt} runs the one scenario with no need tag:\n${r.out}`);
     assert.strictEqual(r.read[MANIFEST],
       '{"run-manifest":1}\n{"file":"sandbox.feature","title":"a sandboxed run is confined","status":"unmet"}\n{"file":"sandbox.feature","title":"the counter is saved","status":"passed"}\n', rt);
@@ -168,7 +169,7 @@ test('host-lacks-need and unused-need are red whatever user code does around the
 test('the entry points that take no needs never mark a scenario unmet: runFeatureFile on a feature with a need tag is refused (undeclared-need), none is skipped', LIMIT, () => {
   for (const rt of RUNTIMES) {
     const r = run(rt, { features: { 'sandbox.feature': FEATURE(['@needs:sandbox']) }, files: needsFile([sandbox('false')]),
-      body: `const reg = new (require('${ROOT}/index.js').StepRegistry)();\nreg.define(/^a thing$/, () => {});\nrunFeatureFile('features/sandbox.feature', reg);\n`.replace("require('", "require('") });
+      body: `const reg = new (require(${INDEX}).StepRegistry)();\nreg.define(/^a thing$/, () => {});\nrunFeatureFile('features/sandbox.feature', reg);\n` });
     assert.notStrictEqual(r.status, 0, `${rt}:\n${r.out}`);
     assert.ok(/error\[undeclared-need\]/.test(r.out) && !/unmet/.test(r.out), `${rt}:\n${r.out}`);
   }

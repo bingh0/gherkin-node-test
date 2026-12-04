@@ -37,8 +37,13 @@ const SENTENCES = /** @type {Record<string, string>} */ ({
   'a step that waits': 'async () => { await new Promise((r) => setTimeout(r, 300)); }',
   // D94 across test files: Bun's order of files is its own, so the scenario
   // that runs first leaves the work and the one that runs second waits.
-  'a step that leaves work or waits': 'async () => { if (globalThis.leftBehind === undefined) { globalThis.leftBehind = true; '
-    + "setTimeout(() => { throw new Error('work left by an earlier test file'); }, 30); } else { await new Promise((r) => setTimeout(r, 300)); } }",
+  // Unit 28 (the first CI run, Windows): the work was a timer of 30 ms, which there came due before the second file's
+  // scenario began (Bun printed it as an "Unhandled error between tests", and failed no scenario). The work now waits
+  // for the second scenario, however long the host takes to start it: it looks every 5 ms, and fails once that
+  // scenario says it runs, which then goes on waiting 300 ms.
+  'a step that leaves work or waits': 'async () => { if (globalThis.leftBehind === undefined) { globalThis.leftBehind = { running: false }; '
+    + "const look = () => { setTimeout(() => { if (globalThis.leftBehind.running) throw new Error('work left by an earlier test file'); look(); }, 5); }; look(); } "
+    + 'else { globalThis.leftBehind.running = true; await new Promise((r) => setTimeout(r, 300)); } }',
 });
 const FEATURES = /** @type {Record<string, string>} */ ({
   passing: 'Feature: counter\n  Scenario: the counter is shown\n    Given a bound step\n'

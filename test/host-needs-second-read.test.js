@@ -93,7 +93,8 @@ test('F1.6: a check that throws an object with no prototype is undecided-need, n
 
 test('F2.1: a helper reached across an await names its caller (the caller frame has no parentheses: "at async file://...")', LIMIT, () => {
   const r = script({
-    'helper.mjs': `import { need } from ${INDEX};\nexport async function declareNeed(name) { await Promise.resolve(); return need(name, 'one', () => true); }\n`,
+    // An ES module is imported by a file URL: on Windows an absolute path ("D:\\...") is no import specifier.
+    'helper.mjs': `import { need } from ${JSON.stringify(require('node:url').pathToFileURL(`${ROOT}/index.js`).href)};\nexport async function declareNeed(name) { await Promise.resolve(); return need(name, 'one', () => true); }\n`,
     'run.mjs': `import { declareNeed } from './helper.mjs';\nawait declareNeed('sandbox');\n`,
   }, 'run.mjs');
   assert.match(r.out, /\(declared at helper\.mjs:2, called from run\.mjs:2\)/, r.out);

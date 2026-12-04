@@ -5,6 +5,7 @@
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { ROOT, MANIFEST_DIR } = require('../outside/spawn');
+const { plainReporterEnv } = require('../child-env');
 
 const VITEST_BIN = path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs');
 
@@ -19,7 +20,8 @@ const FIX = 'fixtures/pending';
  * @returns {{ status: number | null, out: string, ms: number }}
  */
 function run(runtime, extra = {}, more = []) {
-  const env = { ...process.env, NO_COLOR: '1', ...extra };
+  // The tests of this fixture count a failure's lines: the runtime's plain print (see ../child-env.js).
+  const env = { ...plainReporterEnv(process.env), NO_COLOR: '1', ...extra };
   delete env.NODE_TEST_CONTEXT;
   delete env.NODE_OPTIONS;
   delete env.GNT_SHARD_DIR;

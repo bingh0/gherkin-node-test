@@ -66,6 +66,22 @@ function tree(dir) {
   return out.sort();
 }
 
+/** Every folder under `dir`, relative to it. @param {string} dir @returns {string[]} */
+function folders(dir) {
+  /** @type {string[]} */
+  const out = [];
+  const walk = (/** @type {string} */ d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue;
+      const p = path.join(d, e.name);
+      out.push(path.relative(dir, p).split(path.sep).join('/'));
+      walk(p);
+    }
+  };
+  walk(dir);
+  return out.sort();
+}
+
 /** @param {number} ms */
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
@@ -113,7 +129,16 @@ async function watched(project, args, env) {
   const watcher = fs.watch(project, { recursive: true }, (event, name) => {
     if (event === 'rename' && name) created.add(String(name).split(path.sep).join('/'));
   });
-  const before = new Set(tree(project));
+  // What was there before the check: its files, and its folders too. Unit 28
+  // (the first CI run, macOS): the system's watcher there also names a folder
+  // made just before the watch began (`features`) and the watched folder
+  // itself, by its own name (`project`); neither is a name the run created.
+  // Narrowest choice, marked: an event that carries the watched folder's own
+  // name is dropped when the project holds no entry of that name afterwards,
+  // so a file of exactly that name, made and removed again inside the
+  // project during the run, would not be seen.
+  const before = new Set([...tree(project), ...folders(project)]);
+  const self = path.basename(project);
   const child = spawn('bun', [CHECK, ...args], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '';
   let stderr = '';
@@ -127,7 +152,8 @@ async function watched(project, args, env) {
   watcher.close();
   // A name that was there before and is there after was replaced, not new;
   // what is left is every name the run created, kept or removed.
-  return { ...ended, stdout, stderr, created: [...created].filter((n) => !before.has(n)).sort() };
+  return { ...ended, stdout, stderr,
+    created: [...created].filter((n) => !before.has(n) && !(n === self && !fs.existsSync(path.join(project, self)))).sort() };
 }
 
 async function main() {

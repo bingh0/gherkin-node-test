@@ -72,14 +72,15 @@ test('vitest: a global setup whose teardown does nothing places the manifest (co
 });
 
 test('vitest: a problem of one directory (the reporter\'s own red) withholds that directory only; the clean directory places (F1)', LIMIT, () => {
-  const needs = `const { need } = require('../index.js');\n`;
+  // The path as a string of JavaScript (JSON.stringify): a Windows path holds backslashes.
+  const needs = `const { need } = require(${JSON.stringify(`${ROOT}/index.js`)});\n`;
   const r = runCase('vitest', {
     features: {},
     files: {
       'a/features/a.feature': 'Feature: A\n  Scenario: a one\n    Given a thing\n', 'b/features/b.feature': 'Feature: B\n  Scenario: b one\n    Given a thing\n',
       'a/run-manifest.ndjson': OLD, 'b/run-manifest.ndjson': OLD,
       // the needs declare "sandbox" and no scenario of a/ uses it: the reporter's own `unused-need` for the shard directory a/
-      'needs.cjs': needs.replace('../index.js', `${ROOT}/index.js`) + `module.exports = [ need('sandbox', 'a sandbox to run in', () => true) ];\n`,
+      'needs.cjs': needs + `module.exports = [ need('sandbox', 'a sandbox to run in', () => true) ];\n`,
     },
     body: '',
     entries: {

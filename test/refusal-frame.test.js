@@ -208,8 +208,16 @@ test('the runner tells its own file in a stack frame however a runtime spells it
   assert.strictEqual(sameFile('C:\\repo\\other.js', self), false);
   assert.strictEqual(sameFile('C:\\repo\\INDEX.js', self), false, 'the rest of a path stays case-sensitive');
   assert.ok(sameFile('/home/u/repo/index.js', '/home/u/repo/index.js'));
-  assert.ok(sameFile('file:///home/u/repo/index.js', '/home/u/repo/index.js'));
 });
+
+// Unit 28 (the first CI run): this spelling was asserted in the test above, on every system. A file URL is read by the
+// system's own rule (url.fileURLToPath), and on Windows one with no drive letter is not a path: no runtime gives a
+// frame so there. Declared in the form of the suite's other limits of a system.
+test('the runner tells its own file in a stack frame spelled as a file URL with no drive letter (the POSIX shape)',
+  { skip: process.platform === 'win32' ? 'a file URL with no drive letter is not a path on Windows: url.fileURLToPath refuses it, and no runtime spells a frame so there (not judged here: no Windows host)' : false }, () => {
+    assert.ok(sameFile('file:///home/u/repo/index.js', '/home/u/repo/index.js'));
+    assert.strictEqual(sameFile('file:///home/u/repo/other.js', '/home/u/repo/index.js'), false);
+  });
 
 test('a regular expression from another realm without g or y is accepted and binds', () => {
   const reg = new StepRegistry();

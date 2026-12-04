@@ -21,8 +21,9 @@ function run(runtime) {
   delete env.NODE_TEST_CONTEXT;
   delete env.NODE_OPTIONS;
   const file = `${FIX}/suite.fixture.js`;
-  // Bun prints no line for a passing test when its output is not a terminal:
-  // it reports to a JUnit file in a folder of its own, read below.
+  // Bun prints no line for a passing test where its environment holds a coding
+  // agent's variable (test/gaps-bun.test.js, unit 28): it reports to a JUnit
+  // file in a folder of its own, read below, which holds the pass either way.
   // (inside the repository: the Deno lane may write only there).
   const junitDir = runtime === 'Bun' ? fs.mkdtempSync(path.join(ROOT, 'fixtures', '.manifest-out', `verdict-${process.pid}-`)) : null;
   const junit = junitDir ? path.join(junitDir, 'report.xml') : '';

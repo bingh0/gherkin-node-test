@@ -15,6 +15,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const cases = require('../fixtures/invisible-characters/cases.js');
+const { plainReporterEnv } = require('../fixtures/child-env');
 
 const ROOT = path.join(__dirname, '..');
 const FIXTURES = path.join(ROOT, 'fixtures', 'invisible-characters');
@@ -24,7 +25,9 @@ const OUT = path.join(FIXTURES, '..', '.manifest-out', 'invisible');
 /** @param {string} runtime @param {string} door @param {string} dir @param {boolean} [caught] the test file catches what the door raises */
 function run(runtime, door, dir, caught = false) {
   const file = path.join(FIXTURES, `${door}.${runtime === 'vitest' ? 'vitest-spec.mjs' : 'fixture.js'}`);
-  const env = { ...process.env, NO_COLOR: '1', GNT_FIXTURE_DIR: dir };
+  // Every line that holds the refusal is read for its place: the runtime's plain print (see fixtures/child-env.js;
+  // on GitHub Actions Bun and vitest add an `::error` line that names the absolute path of the file that threw).
+  const env = { ...plainReporterEnv(process.env), NO_COLOR: '1', GNT_FIXTURE_DIR: dir };
   if (caught) env.GNT_FIXTURE_CATCH = '1';
   delete env.NODE_TEST_CONTEXT;
   delete env.NODE_OPTIONS;

@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# The least the jobs need: each checks the repository out and runs its tests.
+# None writes to the repository, a pull request or a package.
+permissions:
+  contents: read
+
 jobs:
   node:
     name: node ${{ matrix.node }} / ${{ matrix.os }}

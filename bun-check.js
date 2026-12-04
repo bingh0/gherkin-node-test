@@ -458,6 +458,32 @@ const SHOWS = /** @type {Record<string, string>} */ ({ pass: 'a pass', failure: 
  */
 
 /**
+ * One spelling of a path: its real path. The folder the check runs in may be
+ * spelled otherwise than the path Bun gives the runner for a test file in it:
+ * on Windows a working folder keeps the spelling it was entered by (a short
+ * name such as RUNNER~1, a junction, a mapped drive), and Bun names the test
+ * file by its real path (unit 28, the first CI run: every run through the
+ * check was refused there, the report's test file and the claim's being taken
+ * for two). A path that is not there yet (a manifest before its first
+ * placing, a report that was not written) has no real path of its own: the
+ * nearest folder above it that is there is made real, and the rest is kept.
+ * @param {string} p
+ * @returns {string}
+ */
+function realSpelling(p) {
+  const abs = path.resolve(p);
+  /** @type {string[]} */
+  const rest = [];
+  for (let head = abs; ;) {
+    try { return path.join(fs.realpathSync.native(head), ...rest); } catch { /* not there, or not to be read: the folder above */ }
+    const up = path.dirname(head);
+    if (up === head) return abs;
+    rest.unshift(path.basename(head));
+    head = up;
+  }
+}
+
+/**
  * Judge one run. Returns the refusal lines (sorted) and the manifests to
  * place, which is every claimed manifest when there is no line and no claim
  * was withheld, and none otherwise (D94).
@@ -468,24 +494,29 @@ const SHOWS = /** @type {Record<string, string>} */ ({ pass: 'a pass', failure: 
  * @returns {{ lines: string[], place: { manifest: string, text: string }[], withheld: boolean }}
  */
 function judge(run) {
-  const { runId, cwd, exit, report, claims, outcomes, pendings, skips = [] } = run;
+  const { runId, exit, report, claims, outcomes, pendings, skips = [] } = run;
+  // Paths are joined and named by one spelling, the real one (realSpelling).
+  const cwd = realSpelling(run.cwd);
   /** @type {string[]} */
   const lines = [];
   /** @param {string} name @param {any} place @param {any} detail */
   const say = (name, place, detail) => { lines.push(`gherkin-node-test: ${refusalText(name, place, detail)}`); };
   /** @param {string} p */
-  const rel = (p) => path.relative(cwd, p).split(path.sep).join('/');
+  const rel = (p) => path.relative(cwd, realSpelling(p)).split(path.sep).join('/');
   // Zero claims: nothing is judged and nothing placed (part B1, question 14).
   if (claims.length === 0) return { lines: [], place: [], withheld: false };
 
   // Two test files of the run asking for one manifest (part B1, question 15).
   /** @type {Map<string, Set<string>>} */
   const byManifest = new Map();
-  for (const c of claims) byManifest.set(c.manifest, (byManifest.get(c.manifest) ?? new Set()).add(c.testFile));
+  for (const c of claims) {
+    const m = realSpelling(c.manifest);
+    byManifest.set(m, (byManifest.get(m) ?? new Set()).add(realSpelling(c.testFile)));
+  }
   for (const [m, files] of byManifest) {
     if (files.size > 1) say('bun-shared-manifest', null, { path: rel(m), files: [...files].map(rel).sort() });
   }
-  const shared = (/** @type {Claim} */ c) => (byManifest.get(c.manifest)?.size ?? 0) > 1;
+  const shared = (/** @type {Claim} */ c) => (byManifest.get(realSpelling(c.manifest))?.size ?? 0) > 1;
 
   // Each claim's pending file: there, the runner's, this run's, unchanged.
   // Unit 13b, second read 3.1: a test file whose call asked for no manifest and which skipped a scenario said so; no
@@ -538,12 +569,12 @@ function judge(run) {
     /** @type {Map<string, { file: string, name: string, result: string, message: string | null, judged?: boolean, explained?: boolean }[]>} */
     const byFile = new Map();
     for (const tc of cases) {
-      const abs = path.resolve(cwd, tc.file);
+      const abs = realSpelling(path.resolve(cwd, tc.file));
       byFile.set(abs, [...(byFile.get(abs) ?? []), { ...tc }]);
     }
-    for (const k of skips) for (const e of byFile.get(path.resolve(k.testFile)) ?? []) e.explained = true;
+    for (const k of skips) for (const e of byFile.get(realSpelling(k.testFile)) ?? []) e.explained = true;
     for (const c of claims) {
-      const entries = byFile.get(path.resolve(c.testFile)) ?? [];
+      const entries = byFile.get(realSpelling(c.testFile)) ?? [];
       const outcome = outcomes[c.id];
       if (outcome?.state === 'withheld') {
         // The runner withheld it and made the run red: its file's failures are its own.
@@ -824,7 +855,7 @@ async function main(argv) {
       } catch (e) {
         placingFailed = true;
         console.error(`gherkin-node-test: ${refusalText('manifest-placing-failed',
-          featurePlace(path.relative(cwd, p.manifest).split(path.sep).join('/')), { reason: failureFirstLine(e) })}`);
+          featurePlace(path.relative(realSpelling(cwd), realSpelling(p.manifest)).split(path.sep).join('/')), { reason: failureFirstLine(e) })}`);
       }
     }
     return placingFailed && code === 0 ? 1 : code;

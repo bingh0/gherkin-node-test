@@ -307,7 +307,8 @@ module.exports = (reg) => {
     // The fixture must be the test file the sentences describe: it defines the
     // refused pattern, then the later one, and registers a test of its own
     // before them exactly when the Given says so.
-    const src = fs.readFileSync(file, 'utf8').split('\n');
+    // (A checkout on Windows may write the file with CRLF line ends: read as LF.)
+    const src = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n').split('\n');
     const at = (/** @type {string} */ p) => src.findIndex((l) => l.includes(`reg.define(${p},`));
     const refusedAt = at(w.refused);
     const laterAt = at(w.later);

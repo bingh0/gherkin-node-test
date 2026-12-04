@@ -273,9 +273,38 @@ test('a guard test the runner recorded as passed, failed in the report, disagree
   expect(input('guardFail', [claim('guardFail', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO], [GUARD])], { [SCENARIO]: 'passed' }), DIS);
 });
 
+// Unit 28 (the first CI run, Windows): the folder the check runs in may be spelled otherwise than its real path. On
+// the Windows hosts of CI the temporary folder is given by a short name (RUNNER~1 for runneradmin), the check's working
+// folder kept that spelling, and Bun gave the runner the test file by its real path: the join found no test of the
+// claimed file in the report and refused every run. Shown here with a symbolic link, the spelling a POSIX host has.
+const isDeno = typeof (/** @type {any} */ (globalThis).Deno) !== 'undefined';
+const NO_SYMLINKS = process.platform === 'win32' ? 'symbolic links need a privilege on Windows (not judged here: no Windows host; the Bun check\'s own tests run there under a short name)' : false;
+test('a working folder spelled otherwise than its real path (a link): the report\'s test file and the claim\'s are one file; the lines name paths from the folder', { skip: isDeno ? 'symlinks cannot be granted to a path-scoped Deno run' : NO_SYMLINKS }, () => {
+  const fs = require('node:fs');
+  const out = path.join(__dirname, '..', 'fixtures', '.manifest-out');
+  fs.mkdirSync(out, { recursive: true });
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(out, 'spelling-')));
+  try {
+    const real = path.join(base, 'real');
+    fs.mkdirSync(path.join(real, 'pass'), { recursive: true });
+    fs.writeFileSync(path.join(real, 'pass', 'claimed.test.js'), '');
+    const link = path.join(base, 'link');
+    fs.symlinkSync(real, link, 'dir');
+    const c = { ...claim('pass', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO]), testFile: path.join(real, 'pass', 'claimed.test.js'), manifest: path.join(real, 'm.ndjson') };
+    // The runner names the test file by its real path; the check stands in the folder by its link.
+    expect({ ...input('pass', [c], { [SCENARIO]: 'passed' }), cwd: link }, AG);
+    const dis = expect({ ...input('pass', [c], { [SCENARIO]: 'failed' }), cwd: link }, DIS);
+    assert.ok(dis.lines[0].includes(' in pass/claimed.test.js, and the pending file m.ndjson.pending '), dis.lines[0]);
+    // And the other way about: the claim by the link, the folder by its real path.
+    const byLink = { ...c, testFile: path.join(link, 'pass', 'claimed.test.js'), manifest: path.join(link, 'm.ndjson') };
+    expect({ ...input('pass', [byLink], { [SCENARIO]: 'passed' }), cwd: real }, AG);
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
 test('a claimed test file absent from the report (a rejection at load, r2): the scenarios differ, and Bun\'s code is unexplained', () => {
   assert.strictEqual(REPORTS.rejected.status, 1);
-  assert.deepStrictEqual([...String(REPORTS.rejected.report).matchAll(/<testsuite name="([^"]+)"/g)].map((m) => m[1]), ['rejected/other.test.js'], 'r2: the file is not in the report');
+  // Bun writes the name with the system's separator (measured on CI, Windows: "rejected\\other.test.js").
+  assert.deepStrictEqual([...String(REPORTS.rejected.report).matchAll(/<testsuite name="([^"]+)"/g)].map((m) => m[1]), [path.join('rejected', 'other.test.js')], 'r2: the file is not in the report');
   expect(input('rejected', [claim('rejected', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }),
     ['bun-report-scenarios-differ', 'bun-exit-disagrees']);
 });

@@ -228,7 +228,11 @@ test('a configuration that runs the tests of a file at once, or Bun options from
 const STARTED = "const { test, afterAll } = require('bun:test');\nconst fs = require('node:fs');\n"
   + "test('a slow plain test', async () => { fs.writeFileSync('$PROJECT/started', ''); await new Promise((r) => setTimeout(r, 1500)); });\n";
 
-test('a check killed with SIGKILL while Bun runs: the run goes on, its pending file stays as its record, nothing is placed, and the run folder is left (a declared limit)', SLOW, () => {
+// Unit 28 (the first CI run, Windows): there the run did not go on. Neither its file "finished" nor a pending file
+// appeared in the 60 s the driver waits, and the earlier manifest was unchanged: the system ended Bun with the check
+// that started it. The limit this test pins (a run that outlives its killed check) is not one of that system, so the
+// test is declared not judged there, in the form of the suite's other limits of a system. A question for the owner.
+test('a check killed with SIGKILL while Bun runs: the run goes on, its pending file stays as its record, nothing is placed, and the run folder is left (a declared limit)', { ...SLOW, skip: process.platform === 'win32' ? 'on Windows a run does not outlive its killed check: the system ends Bun with it (seen in the first CI run), and SIGKILL is no signal there (not judged here: no Windows host)' : false }, () => {
   const r = drive({ files: { 'features/counter.feature': COUNTER, 'run-manifest.ndjson': SEED, 'a.test.js': STARTED,
     'counter.test.js': suite('features', 'run-manifest.ndjson', "require('bun:test').afterAll(() => { require('node:fs').writeFileSync(path.join(__dirname, 'finished'), ''); });\n") },
   actions: [{ do: 'check-killed' }], read: ['run-manifest.ndjson', 'run-manifest.ndjson.pending'] });

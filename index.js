@@ -2024,6 +2024,34 @@ class DataTable {
 
 // --- Parser -----------------------------------------------------------------
 
+
+/**
+ * The placeholders of an outline's text, `<name>`, from the left: each runs
+ * from a "<" to the nearest ">" after it, with at least one character
+ * between (a "<" inside it is part of the name; "<>" is none, and reading
+ * goes on at the next "<"). What the pattern /<([^>]+)>/g reads, in time
+ * linear in the text: on a text of many "<" and no ">" that pattern looks
+ * from every "<" to the end (unit 28, CodeQL's js/polynomial-redos; pinned
+ * in test/long-input.test.js).
+ * @param {string} s
+ * @returns {{ name: string, start: number, end: number }[]} `end` is past the ">"
+ */
+function placeholderRefs(s) {
+  /** @type {{ name: string, start: number, end: number }[]} */
+  const refs = [];
+  let from = 0;
+  for (;;) {
+    const open = s.indexOf('<', from);
+    if (open === -1) return refs;
+    const close = s.indexOf('>', open + 1);
+    // No ">" after this "<": none after any later "<" either.
+    if (close === -1) return refs;
+    if (close === open + 1) { from = close + 1; continue; }
+    refs.push({ name: s.slice(open + 1, close), start: open, end: close + 1 });
+    from = close + 1;
+  }
+}
+
 /**
  * @param {string} text     raw .feature file contents
  * @param {string} [filename] used only to prefix error messages
@@ -2148,8 +2176,8 @@ function parseFeature(text, filename = '<feature>') {
     const seenRef = new Set();
     /** @param {string} s */
     const collectRefs = (s) => {
-      for (const mm of s.matchAll(/<([^>]+)>/g)) {
-        if (!seenRef.has(mm[1])) { seenRef.add(mm[1]); placeholders.push(mm[1]); }
+      for (const ref of placeholderRefs(s)) {
+        if (!seenRef.has(ref.name)) { seenRef.add(ref.name); placeholders.push(ref.name); }
       }
     };
     collectRefs(name);
@@ -2163,10 +2191,16 @@ function parseFeature(text, filename = '<feature>') {
       const map = {};
       header.forEach((h, j) => { map[h] = row[j]; });
       /** @param {string} s */
-      const subst = (s) => s.replace(/<([^>]+)>/g, (m, k) => {
-        if (!(k in map)) fail(line, `unknown placeholder <${k}> (no matching Examples column)`);
-        return map[k];
-      });
+      const subst = (s) => {
+        let out = '';
+        let last = 0;
+        for (const ref of placeholderRefs(s)) {
+          if (!(ref.name in map)) fail(line, `unknown placeholder <${ref.name}> (no matching Examples column)`);
+          out += s.slice(last, ref.start) + map[ref.name];
+          last = ref.end;
+        }
+        return out + s.slice(last);
+      };
       scenarios.push({
         name: `${subst(name)} [${i + 1}]`,
         steps: steps.map((st) => ({
@@ -2849,12 +2883,14 @@ function stepLintJsdocRests(text) {
       if (k === i) body = body.slice(body.indexOf('/**') + 3);
       const closer = body.indexOf('*/');
       if (closer !== -1) body = body.slice(0, closer);
-      if (STEP_LINT_MARKER_USE.test(lines[k]) || (k === i && /^\s*\*?\s*step-lint:/.test(body))) {
+      if (STEP_LINT_MARKER_USE.test(lines[k]) || (k === i && /^\s*(?:\*\s*)?step-lint:/.test(body))) {
         const mm = STEP_LINT_MARKER.exec(body);
         if (mm && mm[1] === 'rest-signature') markers.push({ reason: mm[2] ? mm[2].trim() : null, line: k + 1 });
         continue;
       }
-      const m = /^\s*\*?\s*@(\w+)\s*/.exec(body);
+      // (The optional "*" takes the spaces after it into its own group, here and above: with two runs of spaces
+      // side by side, a long line of spaces was read in the square of its length. Unit 28; test/long-input.test.js.)
+      const m = /^\s*(?:\*\s*)?@(\w+)\s*/.exec(body);
       if (!m) continue;
       let type = null;
       const rest = body.slice(m[0].length);
@@ -4016,7 +4052,9 @@ function runFeature(parsed, registry, register = registerTest, recorder = null, 
       recorder?.static(parsed.file, sc.name, 'unmet');
       if (probe) { probe.unmet.push({ needs: lacking.map((d) => d.name) }); }
       const names = lacking.map((d) => d.name);
-      const line = `gherkin-node-test: ${parsed.file}:${sc.line}: unmet: ${JSON.stringify(title)} was not run on this host. `
+      // The file with `/` on every system, as a place is written (part A1; unit 28: the first CI run printed
+      // "features\\sandbox.feature:3: unmet:" on Windows). Narrowest choice, marked: the separators only.
+      const line = `gherkin-node-test: ${parsed.file.split(path.sep).join('/')}:${sc.line}: unmet: ${JSON.stringify(title)} was not run on this host. `
         + lacking.map((d) => `It needs ${d.name}: ${d.explanation}${/[.!?]$/.test(d.explanation) ? '' : '.'}`).join(' ');
       needCtx?.lines.push(line);
       // The skip reason is the need's name (D37): node:test prints it beside the skip.

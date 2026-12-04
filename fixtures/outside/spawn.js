@@ -58,7 +58,8 @@ function manifestFor(name, earlier) {
   const file = path.join(dir, `${name.replace(/\W+/g, '-')}.ndjson`);
   fs.rmSync(file, { force: true });
   if (earlier) fs.writeFileSync(file, EARLIER);
-  return path.relative(ROOT, file);
+  // With `/` on every system: the tests look for this path in the runner's lines, which name a path so (part A1).
+  return path.relative(ROOT, file).split(path.sep).join('/');
 }
 
 /** @param {string} rel @returns {string | null} */

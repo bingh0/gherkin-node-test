@@ -29,7 +29,7 @@
 //  an explicit exit in a user end hook hides a test-file skip on Bun without the check (second read, item 2; the older test of that name runs Node only)
 //  a failing worker of the browser kind is not reported by Bun (D97, D126; second read, item 2: the test D126 asks for)
 //  a static ESM import of node:timers or node:timers/promises is not shared with the CommonJS object, so a timer set through it is not counted (first review, F4)
-//  Bun prints no line for a passing test when its output is not a terminal; the passing scenarios are read from its JUnit report (a difference of reporter output, the README's first line of differences)
+//  Bun prints no line for a passing test under a coding agent's variable (the README's first line of differences says "when its output is not a terminal": see the test); the passing scenarios are read from its JUnit report
 const test = require('node:test');
 const assert = require('node:assert');
 const { spawnSync } = require('node:child_process');
@@ -37,19 +37,35 @@ const path = require('node:path');
 const { run } = require('../fixtures/verdict/spawn');
 const { run: runPending } = require('../fixtures/pending/spawn');
 const { closed } = require('./gaps/closed');
+const { plainReporterEnv } = require('../fixtures/child-env');
 const { runStaticEsm } = require('./gaps/esm-case');
 const { runCase } = require('../fixtures/needs/spawn');
 const { skipBody, MANIFEST, SEED } = require('../fixtures/needs/skipcase');
 
 const ROOT = path.join(__dirname, '..');
 
-test('Bun gap "reporter output off a terminal": a passing test prints no line of its own, a failing one does; the JUnit report holds both', { timeout: 120000 }, () => {
-  const r = spawnSync('bun', ['test', './fixtures/verdict/suite.fixture.js'], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', NODE_TEST_CONTEXT: '' } });
-  if (r.error) throw new Error(`cannot run Bun on this host: ${r.error.message}`);
-  const out = r.stdout + r.stderr;
-  assert.ok(out.includes('(fail) Verdict :: fails at its step'), `a failing test prints its line:\n${out}`);
-  assert.ok(!out.includes('(pass) Verdict :: plain pass'),
-    `${closed('reporter output off a terminal', 'Bun prints no line for a pass off a terminal (the verdict oracle reads its JUnit report instead; drop that branch of verdictOf)')}\n${out}`);
+// Unit 28 (the first CI run): the cause of this gap is not the terminal. Bun 1.4.4 and 1.4.5 print no `(pass)` line
+// where the environment holds a coding agent's variable (AGENT=1; CLAUDECODE=1 where AGENT is not set), and print it where it
+// does not, on a terminal or off one. Every earlier run of this test was under such an agent, where the missing line
+// was read as "off a terminal"; on CI and in a person's own shell the line is there. The gap's name is kept as the
+// README and DESIGN.md write it (they are not this unit's to change: a question for the owner in the hand-over). The
+// test sets the variable itself, both ways, so that it reads the same under an agent, in a shell and on CI.
+test('Bun gap "reporter output off a terminal": under a coding agent\'s variable (AGENT=1) a passing test prints no line of its own, without it it does; a failing one does both ways; the JUnit report holds both', { timeout: 120000 }, () => {
+  /** @param {Record<string, string>} extra */
+  const bun = (extra) => {
+    const r = spawnSync('bun', ['test', './fixtures/verdict/suite.fixture.js'], { cwd: ROOT, encoding: 'utf8', env: { ...plainReporterEnv(process.env), NO_COLOR: '1', NODE_TEST_CONTEXT: '', ...extra } });
+    if (r.error) throw new Error(`cannot run Bun on this host: ${r.error.message}`);
+    return r.stdout + r.stderr;
+  };
+  // AGENT, where it is set, decides alone (measured: AGENT= with CLAUDECODE=1 gives the plain print), so it is the one set here.
+  const agent = bun({ AGENT: '1' });
+  assert.ok(agent.includes('(fail) Verdict :: fails at its step'), `a failing test prints its line:\n${agent}`);
+  assert.ok(!agent.includes('(pass) Verdict :: plain pass'),
+    `${closed('reporter output off a terminal', 'Bun prints no line for a pass off a terminal (the verdict oracle reads its JUnit report instead; drop that branch of verdictOf)')}\n${agent}`);
+  // The control: the variable is the cause. Without it the same run, off a terminal, prints the pass.
+  const plain = bun({});
+  assert.ok(plain.includes('(fail) Verdict :: fails at its step'), `a failing test prints its line:\n${plain}`);
+  assert.ok(plain.includes('(pass) Verdict :: plain pass'), `without a coding agent's variable Bun prints a passing test's line off a terminal:\n${plain}`);
   assert.deepStrictEqual(run('Bun').verdicts['plain pass'], 'pass', 'the JUnit report holds the pass');
 });
 
