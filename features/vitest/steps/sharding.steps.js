@@ -25,7 +25,7 @@ module.exports = (reg) => {
   // --- Givens -----------------------------------------------------------
 
   reg.define(/^a feature directory of 3 feature files holding every kind of row, and hostile titles$/, (w) => {
-    // features/sharded-rich: passed, failed, skipped, todo and wip-held rows, an
+    // fixtures/features/sharded-rich: passed, failed, skipped, todo and wip-held rows, an
     // outline, and titles with an astral character, a quote and a backslash.
     w.names = ['one', 'two', 'three'];
     w.wip = [{ feature: 'two', scenarios: ['pending thing'] }, { feature: 'one', scenarios: ['one pending'] }];
@@ -294,7 +294,7 @@ module.exports = (reg) => {
 
   reg.define(/^no tag on that scenario names a need$/, (w) => {
     // The premise, read from the corpus the shard runs: its feature file carries no need tag at all.
-    const text = fs.readFileSync(path.join(__dirname, '..', '..', 'sharded', 'beta.feature'), 'utf8');
+    const text = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'fixtures', 'features', 'sharded', 'beta.feature'), 'utf8');
     assert.ok(!/@needs:/.test(text), 'the scenario the test file skips carries no need tag');
   });
 

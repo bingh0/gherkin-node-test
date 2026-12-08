@@ -39,6 +39,10 @@ const DIFFERENCES = [
   'vitest-two-calls', 'vitest-only', 'vitest-no-manifest-skip', 'vitest-per-project', 'bun-browser-worker',
   'bun-exit-hides-skip', 'deno-no-manifest-skip', 'time-limits-kept', 'vitest-no-reporter-end',
   'vitest-worker-gone', 'vitest-exitcode-latch', 'vitest-two-runs', 'bun-plain-program',
+  // Unit 30: D170's difference and the two of unit 29's hand-overs, each pinned in test/one-manifest-rule.test.js.
+  'caught-refusal-green', 'shard-older-window', 'uncalled-registry-refusal',
+  // Unit 30b: Bun through the check withholds for another test file's failing plain test; pinned in test/gaps-bun.test.js.
+  'bun-other-file-red',
 ];
 
 /** The README's section of differences, from its heading to the next heading. */

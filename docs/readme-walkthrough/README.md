@@ -40,4 +40,4 @@ The strip's underline and the progress line share one opacity track: 0 at time 0
 - The animated SVG through `<img>` on either package registry's page, and in Firefox (`transform-box: fill-box`, used by the strip's underline and the progress line, is the one feature to watch; the rest is plain keyframes).
 - The reduced-motion rule through `<img>`: the media query is in the file, and the still it falls back to was looked at with the rules forced on; the query itself was not seen firing.
 - The picture at phone width: it is scaled, so its type is not readable below about 600 px; the fold-out stills are the second read.
-- Relative image paths work on the repository's page only; the registry page needs absolute addresses (a release step).
+- The README's image addresses are absolute, at the release tag (`README_TAG` in `build.mjs`), so that they show on the registry page and in an installed copy. They answer only once that tag is pushed and the repository is public: not seen answering. A release that changes a picture changes the tag in `build.mjs` and regenerates.

@@ -71,7 +71,7 @@
 // is something else (vitest-cucumber, cucumber-js). See its doc comment.
 //
 // No npm deps — Node ≥18 stdlib only. Run with `node --test`, `bun test`, or
-// `deno test --allow-read` (Deno needs read permission for the .feature files).
+// `deno test --allow-read --no-check` (read permission for the .feature files; see the README for --no-check).
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -4917,9 +4917,13 @@ function writeRunRecord(file, body) {
  *   hook (vitest's afterAll, handed in by the vitest entry): when given, the
  *   manifest is placed there and nowhere earlier, so that a retry or repeat
  *   that runs a body again first poisons the recorder (D30)
- * @param {Set<object>} [owners] the step registries of this call: on Node and
- *   Deno, a refusal recorded after the call is complete withholds its
- *   manifest only when one of them raised it (D152)
+ * @param {Set<object>} [owners] the step registries of this call: on every
+ *   runtime where the call places its own manifest (Node and Deno at the end
+ *   of the process, Bun through the check, vitest at the end of the file), a
+ *   refusal recorded in the recorder's life withholds its manifest only when
+ *   one of them raised it, or none did and it was carried from a worker
+ *   (D152; Bun and vitest since unit 29c; a whole call under the vitest
+ *   reporter, whose part is then handed over, since unit 29e)
  * @param {{ check: ReturnType<typeof bunCheckRun>, claimId: string } | null} [bun] unit 11: a call
  *   run on Bun, whatever runner is bound (D164, unit 18). The manifest is never placed here: with a check
  *   that started the run, the pending file is written for the check to place;
@@ -4955,12 +4959,21 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
   // DECIDED IN THE FIX ROUND: a refusal no registry raised (a feature file's,
   // a foreign pending file) is never this call's in that window: this
   // call's own are raised before its recorder exists, or by its own writer,
-  // which then throws and places nothing. Bun and vitest keep the window
-  // above (unit 11, D30). A question for the owner.
+  // which then throws and places nothing.
+  // The owner's ruling of 2026-12-06 (unit 29c): the runtimes are brought as
+  // close as they can be, so the same rule holds wherever a call places its
+  // own manifest: Bun through the check and vitest's end-of-file placing ask
+  // it too. The call that passes `owners` is a whole runFeatures call with a
+  // manifest: with no reporter, and since unit 29e under the vitest reporter
+  // too, where it hands its part over. A shard passes no owners: it keeps the
+  // window above, and the reporter judges the run (D152).
+  // What keeps a run red when a refusal of another registry no longer
+  // withholds: its own guard (armRefusalGuards) or the failing test that
+  // showed it (the hand-over of unit 29c goes through every kind).
+  /** @param {{ owner: object | null, unowned?: boolean }} e */
+  const counts = (e) => !owners || e.unowned === true || (e.owner !== null && owners.has(e.owner));
   /** @param {number} from */
-  const refusedSince = (from) => (atExit
-    ? refusalsRaised.slice(from).some((e) => e.unowned === true || (e.owner !== null && owners?.has(e.owner) === true))
-    : refusalsRaised.length > from);
+  const refusedSince = (from) => refusalsRaised.slice(from).some(counts);
   /** @type {string[]} */
   const wrapped = [];     // test titles of every wrapped scenario body
   /** @type {string[]} */
@@ -5030,6 +5043,26 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
     // that wrote no pending file, which is red too.
     try { bunOutcome({ state: 'withheld' }); } catch { /* see above */ }
   };
+  /**
+   * Unit 29c (D134): on Bun, through the check, a manifest withheld for a refusal of this call says why in one line,
+   * where no other line will. A refusal that no test showed has its guard's line (armRefusalGuards); one a failing
+   * scenario or check of this call showed is in Bun's own print of that failure. What is left: every refusal that
+   * counts was shown by a test that did not fail the run (a stub run of a step, whose error the step caught), and no
+   * scenario or check of this call failed. Bun then ends with 0 and the check ended red with no line (the first review
+   * of unit 29, F1). DECIDED IN THE BUILD (unit 29c): no name of its own (names are the owner's, D116): the frame's
+   * prefix and plain words, as the guard's own line. Only on Bun: on Node and Deno the same case places nothing and
+   * ends green (a question for the owner, in the hand-over).
+   */
+  const sayRefusalWithheld = () => {
+    if (!bunAccepted || bunSettled) return;
+    const counted = refusalsRaised.slice(refusalMark).filter(counts);
+    if (counted.length === 0 || counted.some((e) => !e.shown)) return;
+    if (rows.some((r) => r.status === 'failed') || Object.values(checkOutcomes).includes('failed')) return;
+    const shownPath = path.relative(process.cwd(), path.resolve(/** @type {string} */ (manifestPath))).split(path.sep).join('/');
+    console.error(`gherkin-node-test: the manifest ${shownPath} was withheld: a refusal of this runFeatures call was raised `
+      + `during its run, and no failing scenario or check of this call had shown it when the manifest was judged: ${String(counted[0].err.message).split(/\r?\n/)[0]} `
+      + 'The run is red: let the test that shows the refusal fail.');
+  };
   // D151 (unit 9b): on Node and Deno, where the runner places the manifest
   // itself, it is placed when the process ends (placeAtEnd). At the last
   // outcome the pending file is written whole (step 1 of the sequence), so a
@@ -5088,7 +5121,8 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
   };
   const place = () => {
     // Judged again after the settle: a failure that landed in it counts.
-    if (poisoned || refusalsRaised.length > refusalMark) { bunWithheld(); return; }
+    if (poisoned) { bunWithheld(); return; }
+    if (refusedSince(refusalMark)) { sayRefusalWithheld(); bunWithheld(); return; }
     // Unit 10, Bun: the pending timers are judged before Bun's placing, which
     // comes inside the last scenario's test (unit 11 keeps it there); the
     // host's end-of-file hooks run after it (a declared limit, see judgeTimers).
@@ -5142,7 +5176,8 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
     if (judgeOnly) return undefined;
     if (!registered || pending > 0 || checks > 0 || !atEnd) return undefined;
     // Unit 11: a complete run that is withheld says so to the Bun check.
-    if (poisoned || refusedSince(refusalMark)) { bunWithheld(); return undefined; }
+    if (poisoned) { bunWithheld(); return undefined; }
+    if (refusedSince(refusalMark)) { sayRefusalWithheld(); bunWithheld(); return undefined; }
     // D28: the placing waits one turn of the event loop, so that a failure of
     // work the last scenario left behind that is already due (a rejection, a
     // timer of 0 ms, an immediate) lands first and withholds it.
@@ -6647,6 +6682,9 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
           project: wholeRun.project, features: bases, whole: true };
         /** @type {string | null} */
         let partFile = null;
+        // Unit 29e (the owner's word of 2026-12-07): the call's registries, so that a refusal withholds the part only
+        // when one of them raised it (D152), as on Node. DECIDED IN THE BUILD: only the whole call; a shard's recorder
+        // keeps the older window (a question for the owner, in the hand-over of unit 29e).
         recorder = createManifestWriter(manifest, (rows) => {
           partFile = writeShardFile(wholeRun.runDir, 'parts', partIdentity, { ...body, rows });
         }, () => {
@@ -6656,7 +6694,7 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
           // Unit 13: which scenarios recorded an outcome, as a shard's call writes it: the reporter judges a test file
           // that skipped a scenario of a whole-directory call (`untagged-skip`) from it.
           writeShardFile(wholeRun.runDir, 'recorded', partIdentity, { ...body, wrapped: w, recorded: r });
-        });
+        }, undefined, new Set(features.map((f) => f.registry)));
       } else {
         // D30: on a host runner with an end-of-file hook (the vitest entry), the
         // manifest is placed at the end of the test file, after any retries.

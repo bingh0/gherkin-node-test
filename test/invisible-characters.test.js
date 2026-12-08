@@ -378,12 +378,16 @@ test('the suite\'s own steps write into the scratch folder and leave no feature 
   const base = path.join(ROOT, 'fixtures', '.manifest-out');
   fs.mkdirSync(base, { recursive: true });
   const scratch = fs.mkdtempSync(path.join(base, 'scratch-check-'));
+  let own = null;
   try {
     // Proof that the steps wrote here at all: the folder's modification time
     // is set far back, and must move when they create and remove their runs.
     const old = new Date('2001-01-01T00:00:00Z');
     fs.utimesSync(scratch, old, old);
-    const env = { ...process.env, GNT_INVISIBLE_SCRATCH: scratch };
+    // The child asks for a manifest, as the 0.13 entry file does. It places its account in a folder of its own, so that a whole-suite
+    // run has one writer of the committed manifest (the parent's run of the entry file) and the two runs share no fixed path.
+    own = fs.mkdtempSync(path.join(base, 'child-own-'));
+    const env = { ...process.env, GNT_INVISIBLE_SCRATCH: scratch, GNT_CHILD_MANIFEST: path.join(own, 'run-manifest.ndjson') };
     delete env.NODE_TEST_CONTEXT;
     delete env.NODE_OPTIONS;
     const r = spawnSync('node', [...NODE_TEST, path.join(ROOT, 'test', 'features-0.13.test.js')], { cwd: ROOT, encoding: 'utf8', env });
@@ -393,7 +397,8 @@ test('the suite\'s own steps write into the scratch folder and leave no feature 
     assert.strictEqual(r.status, 0, `the 0.13 suite must pass (exit ${r.status}, signal ${r.signal}):\n${failing}\n...\n${String(r.stdout).slice(-1500)}\n${String(r.stderr ?? '').slice(-800)}`);
     assert.ok(fs.statSync(scratch).mtimeMs > old.getTime() + 1000, 'the steps wrote into the scratch folder (it was used)');
     assert.deepStrictEqual(fs.readdirSync(scratch, { recursive: true }), [], 'the steps remove every folder they write');
-  } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+    assert.ok(fs.existsSync(path.join(own, 'run-manifest.ndjson')), 'the child placed its account in its own scratch');
+  } finally { fs.rmSync(scratch, { recursive: true, force: true }); if (own) fs.rmSync(own, { recursive: true, force: true }); }
 });
 
 test('the two generated tables are kept with LF line ends by .gitattributes (not run on Windows here)', () => {

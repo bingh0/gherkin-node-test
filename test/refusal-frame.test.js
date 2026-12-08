@@ -146,7 +146,7 @@ async function refusedThroughStub(definer) {
   const { t, bodies } = stub();
   /** @type {any} */
   let raised = null;
-  assert.throws(() => bindRunner(t).runFeatures(path.join(ROOT, 'features', 'twofiles'), { aa: definer }),
+  assert.throws(() => bindRunner(t).runFeatures(path.join(ROOT, 'fixtures', 'features', 'twofiles'), { aa: definer }),
     (e) => { raised = e; return true; }, 'the refusal is raised out of the call (D148)');
   assert.deepStrictEqual(bodies.map((b) => b.title), ['refused: stateful-flag']);
   // Running the runner's own test shows the refusal on the record (the
@@ -247,7 +247,7 @@ test('runFeatures registers one failing test of its own, and nothing else, then 
   const { t, bodies, shelved } = stub();
   /** @type {string[]} */
   const reached = [];
-  assert.throws(() => bindRunner(t).runFeatures(path.join(ROOT, 'features', 'twofiles'), {
+  assert.throws(() => bindRunner(t).runFeatures(path.join(ROOT, 'fixtures', 'features', 'twofiles'), {
     aa: (reg) => {
       reached.push('aa');
       reg.define(/^a bound step$/g, () => {}); // marker: in-definer
@@ -269,7 +269,7 @@ test('a define whose caller a runtime drops from the stack never names a place f
   // anything. The place is the define's own line where the runtime keeps the
   // frame, and "could not be found" where it does not; never another line.
   const { t, bodies } = stub();
-  assert.throws(() => bindRunner(t).runFeatures(path.join(ROOT, 'features', 'twofiles'), { // marker: tail-call-site
+  assert.throws(() => bindRunner(t).runFeatures(path.join(ROOT, 'fixtures', 'features', 'twofiles'), { // marker: tail-call-site
     aa: (reg) => reg.define(/^a bound step$/g, () => {}), // marker: tail-define
   }));
   await assert.rejects(async () => bodies[0].fn(), (e) => {
@@ -283,7 +283,7 @@ test('a define whose caller a runtime drops from the stack never names a place f
 
 test('a throw from a definer that is not a named refusal propagates as before', () => {
   const { t, bodies } = stub();
-  assert.throws(() => bindRunner(t).runFeatures(path.join(ROOT, 'features', 'twofiles'), {
+  assert.throws(() => bindRunner(t).runFeatures(path.join(ROOT, 'fixtures', 'features', 'twofiles'), {
     aa: () => { throw new Error('a plain load error'); },
   }), /a plain load error/);
   assert.deepStrictEqual(bodies, []);

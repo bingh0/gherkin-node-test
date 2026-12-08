@@ -45,7 +45,7 @@ module.exports = (reg) => {
   });
 
   reg.define(/^a scenario outline with a two-row examples table, both rows passing$/, () => {
-    // The outline lives in the same corpus file (features/account) — the
+    // The outline lives in the same corpus file (fixtures/features/account) — the
     // full-run When exercises it.
   });
 
@@ -78,7 +78,7 @@ module.exports = (reg) => {
     // Two doctored rows: a forged scenario that never existed, AND a real
     // scenario's verdict flipped to failed — so a recorder that READS the
     // previous account and keys on real identities is caught too.
-    w.doctored = '{"file":"../../../features/account/mixed.feature","title":"alpha passes","status":"failed"}\n'
+    w.doctored = '{"file":"../../features/account/mixed.feature","title":"alpha passes","status":"failed"}\n'
       + '{"file":"forged.feature","title":"never ran","status":"passed"}\n';
     fs.writeFileSync(w.manifest, w.doctored);
   });

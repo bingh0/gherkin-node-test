@@ -10,7 +10,7 @@ const assert = require('node:assert');
 const path = require('node:path');
 const { bindRunner } = require('../index');
 
-const dir = path.join(__dirname, '..', 'features', 'sharded');
+const dir = path.join(__dirname, '..', 'fixtures', 'features', 'sharded');
 const stub = /** @type {any} */ (Object.assign(() => {}, { skip() {}, todo() {} }));
 
 for (const bad of [[], 'alpha', [''], [1], ['alpha', 'alpha']]) {

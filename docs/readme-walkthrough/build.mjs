@@ -2,7 +2,7 @@
 // Reads walkthrough.json and writes, next to it:
 //   walkthrough.svg        the one animated loop (the README shows it)
 //   step-1.svg ... step-N.svg   one still per move: the end state of that move
-//   readme-picture.html   the picture and the link line, as the README holds them (paths from the repository root)
+//   readme-picture.html   the picture and the link line, as the README holds them (absolute addresses at the release tag)
 //   readme-stills.html    the fold-out of the five stills, as the README holds it
 //   preview.html           with --preview: the page as the README shows it (not committed)
 //   preview/light, preview/dark   with --scheme: the same files with one colour scheme forced (not committed)
@@ -307,7 +307,12 @@ const pictureBlock = (prefix) => `<p><a href="#${ANCHOR}"><img src="${prefix}wal
 const stillsBlock = (prefix) => `<a name="${ANCHOR}"></a>\n<details><summary>Step through it at your own pace</summary>\n`
   + moves.map((m, j) => `\n<p>${j + 1} of ${N}. ${esc(m.label)}. ${esc(m.stillCaption)}</p>\n<p><img src="${prefix}step-${j + 1}.svg" alt="Step ${j + 1} of ${N}: ${esc(m.label)}"></p>\n`).join('')
   + '\n</details>\n';
-const README_PREFIX = 'docs/readme-walkthrough/';
+// Absolute, so that the pictures show on the registry page and in an installed copy, whose tarball holds no docs/ folder.
+// Decided by the builder of unit 30b, for the owner: pinned to the release tag, not to the default branch, so that a later
+// change of a picture does not change what this release's page shows. The address answers only once that tag is pushed
+// and the repository is public. Change the tag here at each release that changes a picture, and regenerate.
+const README_TAG = 'v0.13.0';
+const README_PREFIX = `https://raw.githubusercontent.com/bingh0/gherkin-node-test/${README_TAG}/docs/readme-walkthrough/`;
 function previewPage(files) {
   const section = (cls, heading, prefix) => `<section class="${cls}"><div class="col"><h2 class="frame">${heading}</h2>
 <h2>Why another BDD tool</h2>

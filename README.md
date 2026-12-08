@@ -1,13 +1,14 @@
 # gherkin-node-test
 
-**The smallest honest Gherkin runner.** Zero dependencies, no build step, no
-CLI — it turns `.feature` files into real tests on your runtime's built-in
+**An honest Gherkin runner.** Zero dependencies, no build step, no
+CLI on Node or Deno (the package's one command, `gnt-bun-test`, is for Bun with
+a manifest) — it turns `.feature` files into real tests on your runtime's built-in
 runner: [`node:test`](https://nodejs.org/api/test.html) under Node,
 [`bun:test`](https://bun.sh/docs/cli/test) natively under Bun, and `node:test`
 under [Deno](https://docs.deno.com/runtime/reference/cli/test/) (whose
 `node:test` bridges to the native `Deno.test` runner) — and it treats every
-silence as a bug. One file, ~6,900 lines, small enough to read in one sitting or
-to vendor outright. The same file doubles as a **feature-file linter** for
+silence as a bug. The runner is one file, `index.js`, ~6,900 lines, which can
+be vendored outright. The same file doubles as a **feature-file linter** for
 projects whose runner is something else — see
 [the linter role](#the-linter-role--under-someone-elses-runner).
 
@@ -15,13 +16,19 @@ projects whose runner is something else — see
 npm i -D gherkin-node-test    # or just copy index.js into your repo
 ```
 
+A copied `index.js` is the whole runner on Node and on Deno. On Bun it is too,
+until a call asks for a [run manifest](#the-run-manifest): then copy
+`bun-check.js` beside it and run the tests with `bun ./bun-check.js`. Under
+vitest, copy `vitest.mjs` beside it, and `vitest-reporter.mjs` too if the config
+names the reporter.
+
 Node `>=22.17` (also runs on Bun and Deno). Support policy: the active and
 maintenance LTS lines — Node 22 rides until its EOL, April 2027; floors move
 only at those boundaries, in a versioned release.
 
 ## Why another BDD tool
 
-<p><a href="#step-through-it-at-your-own-pace"><img src="docs/readme-walkthrough/walkthrough.svg" width="840" alt="One example in five steps: you ask an agent for one change, an interview turns two sentences into a scenario, each scenario line is bound to code, and when a change request breaks the old promise, the agent's own tests pass while the scenario you own goes red and has to be satisfied."></a></p>
+<p><a href="#step-through-it-at-your-own-pace"><img src="https://raw.githubusercontent.com/bingh0/gherkin-node-test/v0.13.0/docs/readme-walkthrough/walkthrough.svg" width="840" alt="One example in five steps: you ask an agent for one change, an interview turns two sentences into a scenario, each scenario line is bound to code, and when a change request breaks the old promise, the agent's own tests pass while the scenario you own goes red and has to be satisfied."></a></p>
 <p><a href="#step-through-it-at-your-own-pace">Step through it at your own pace</a></p>
 
 There are excellent Gherkin runners already — [cucumber-js](https://github.com/cucumber/cucumber-js)
@@ -111,19 +118,19 @@ Same agent, same slip. Only one was caught.
 <details><summary>Step through it at your own pace</summary>
 
 <p>1 of 5. The pain. You ask an agent for one change. It also changes something you didn't ask about, and its own tests still pass.</p>
-<p><img src="docs/readme-walkthrough/step-1.svg" alt="Step 1 of 5: The pain"></p>
+<p><img src="https://raw.githubusercontent.com/bingh0/gherkin-node-test/v0.13.0/docs/readme-walkthrough/step-1.svg" alt="Step 1 of 5: The pain"></p>
 
 <p>2 of 5. The interview. An agent interviews you in plain words. Your two answers become the promise: what should happen when someone signs up twice.</p>
-<p><img src="docs/readme-walkthrough/step-2.svg" alt="Step 2 of 5: The interview"></p>
+<p><img src="https://raw.githubusercontent.com/bingh0/gherkin-node-test/v0.13.0/docs/readme-walkthrough/step-2.svg" alt="Step 2 of 5: The interview"></p>
 
 <p>3 of 5. The feature file. What you said, arranged as a test. Each coloured phrase came from the interview, word for word. You read this; you never have to read the code.</p>
-<p><img src="docs/readme-walkthrough/step-3.svg" alt="Step 3 of 5: The feature file"></p>
+<p><img src="https://raw.githubusercontent.com/bingh0/gherkin-node-test/v0.13.0/docs/readme-walkthrough/step-3.svg" alt="Step 3 of 5: The feature file"></p>
 
 <p>4 of 5. The binding. An agent binds each scenario line to real code. Every line is checked each time the tests run.</p>
-<p><img src="docs/readme-walkthrough/step-4.svg" alt="Step 4 of 5: The binding"></p>
+<p><img src="https://raw.githubusercontent.com/bingh0/gherkin-node-test/v0.13.0/docs/readme-walkthrough/step-4.svg" alt="Step 4 of 5: The binding"></p>
 
 <p>5 of 5. The change request. Same request, same slip. On the left the agent owns the tests, so a failing test is just a test to update. On the right the scenario keeps what you asked for, and the new code has to pass it too.</p>
-<p><img src="docs/readme-walkthrough/step-5.svg" alt="Step 5 of 5: The change request"></p>
+<p><img src="https://raw.githubusercontent.com/bingh0/gherkin-node-test/v0.13.0/docs/readme-walkthrough/step-5.svg" alt="Step 5 of 5: The change request"></p>
 
 </details>
 
@@ -219,7 +226,7 @@ module.exports = (reg) => {
 ```
 
 ```sh
-node --test    # or: bun test   # or: deno test --allow-read
+node --test    # or: bun test   # or: deno test --allow-read --no-check
 ```
 
 Each scenario becomes one test named `Feature :: Scenario`. A fresh
@@ -424,12 +431,17 @@ a new status value).
   Node, Bun, Deno, vitest, and every OS (`\` normalizes to `/`).
 - **A partial run never writes, and a manifest is never deleted.** The file
   is placed once, when every registered scenario's outcome has been observed.
-  A name-filtered (`--test-name-pattern` / `-t` / `--filter`), bailed,
-  crashed or red run leaves the previous manifest untouched rather than
-  overwriting a full account with a partial one. A manifest is the account of
-  the last complete, verified run: whether the latest run passed is read from
+  A name-filtered (`--test-name-pattern` / `-t` / `--filter`), bailed or
+  crashed run leaves the previous manifest untouched rather than
+  overwriting a full account with a partial one. A red run is not always a
+  partial one. A run in which a scenario failed in a step is complete: it
+  places its manifest, with that scenario's row `failed`, over the previous
+  one. A run that is red for a reason no row can hold (a failure outside a
+  step, a pending timer, every scenario unmet) places nothing and leaves the
+  previous manifest. A manifest is the account of the last complete run, green
+  or red: whether the latest run passed is read from
   the run itself, never from the file, and an older manifest beside a later
-  red run is there by design. See [when the manifest is placed](#when-the-manifest-is-placed-and-when-it-is-withheld).
+  red run of the second kind is there by design. See [when the manifest is placed](#when-the-manifest-is-placed-and-when-it-is-withheld).
 - **A re-run body is refused loudly.** vitest's `retry` and `repeats` re-run
   the same test body — and assign *opposite* verdicts to the same rerun
   sequence (fail-then-pass passes under retry, fails under repeats), which
@@ -463,6 +475,11 @@ failure itself is unchanged: the runtime receives the object the step threw.
 The line is information only. No verdict, manifest row or exit code depends on
 the role, and no tool should count or discard a catch by a step's role: in one
 measured project, a quarter of the real catches failed in a `When`.
+
+On Node 22, `node --test` prints TAP when its output is not a terminal (a pipe,
+a CI log), and each line of the runner then arrives with `# ` before it:
+`# gherkin-node-test: ...`. On a terminal, or with `--test-reporter=spec`, Node
+22 prints the line as shown here. Node 24 prints it so in every case.
 
 One manifest per `runFeatures` call — which the one-call rule makes one per
 feature directory, and enforced in-process: a second call claiming an
@@ -511,7 +528,11 @@ detached.**
   the run red with one `error[failure-outside-step]` line and no manifest, on
   Node, Deno, and vitest with the reporter. On Bun the check does this work.
   A manifest answers for its own call: a refusal raised by another test file
-  of the same run makes the run red through that file.
+  of the same run makes the run red through that file, and Node, Deno and
+  vitest without the reporter still place the manifest; Bun through the check
+  and vitest with the reporter place nothing. (For another test file's plain
+  failing test, see `bun-other-file-red`
+  [below](#what-still-differs-between-runtimes).)
 - **A failed placing is red.** `error[manifest-placing-failed]`, with the
   reason the file system gave.
 - **Every scenario unmet is red, and places nothing.** A run in which every
@@ -636,7 +657,7 @@ runtime is listed under [what still differs](#what-still-differs-between-runtime
 compatibility shim (which Bun's own docs mark partial, and which deliberately
 drops the `only:` option). Same feature files, same guards, same ratchet —
 `bun test` instead of `node --test` (and, with a manifest, `gnt-bun-test`,
-below). Verified against Bun 1.3.14; the CI bun
+below). Verified against Bun 1.4.5; the CI bun
 lane runs this repo's entire suite, subprocess proofs included, to keep this
 section true.
 
@@ -685,14 +706,18 @@ through the package's command:
 native here: Deno's `node:test` is not a partial reimplementation but a
 faithful polyfill that bridges registrations to the built-in `Deno.test`
 runner. So there is no Deno-specific registration path to maintain —
-`deno test --allow-read` runs the same feature files and guards. (Deno needs
+`deno test --allow-read --no-check` runs the same feature files and guards.
+(`--no-check` leaves out Deno's type check, which with this package loaded
+stops at `Could not find a matching package for 'npm:@types/node'` in a
+project that has not installed `@types/node`; with `@types/node` installed the
+command runs without the flag. Deno needs
 read permission for the `.feature` files, and nothing else: the library reads
 no env vars and spawns nothing. Opting into the [run
 manifest](#the-run-manifest) adds `--allow-write=<its directory>` — the one
 write the library ever performs. Add
 `--allow-run --allow-env --allow-write=fixtures/.manifest-out` only when
 running this repo's *own* suite, whose `test/runner.test.js` spawns
-subprocesses and whose manifest tests write.) Verified against Deno 2.9.2; a
+subprocesses and whose manifest tests write.) Verified against Deno 2.9.6; a
 CI deno lane keeps this true.
 
 ### One behavior on all three runtimes
@@ -718,7 +743,7 @@ be committed into the suite*:
 ```sh
 node --test --test-name-pattern "increment"
 bun test -t "increment"
-deno test --allow-read --filter "increment"
+deno test --allow-read --no-check --filter "increment"
 ```
 
 (Two cautions on runner-native focus, both runner behavior rather than this
@@ -815,8 +840,26 @@ The manifest, the verdict and late work:
   second withholds the first's manifest.
 - `vitest-all-unmet` (vitest): without the reporter an all-unmet run is judged
   per run, not per test file.
-- `isolation-none-path` (Node): under `--test-isolation=none`, two spellings of
+- `isolation-none-path` (Node): under `--test-isolation=none` (on Node 22 the
+  flag is `--experimental-test-isolation=none`), two spellings of
   one manifest path are not caught as one path.
+- `caught-refusal-green` (Node, Deno, vitest): a refusal raised by the call's
+  own step registry (a `late-definition`), which a step catches and a run on a
+  stub runner then shows, leaves the run green with no line; the manifest is
+  withheld, and the older one stays. On Bun through the check the same run is
+  red, and one line says that the manifest was withheld and why. In a vitest
+  shard it is red too, with the reporter's line
+  `no manifest part for "<feature>" on a full run`.
+- `shard-older-window` (vitest with the reporter): a refusal raised by a
+  registry of no call (a stub run's own), which a step catches and that stub
+  run shows, is green with the manifest placed on Node, Deno, Bun through the
+  check and a whole-directory call on vitest. In a shard it withholds the
+  shard's part: red, with the same line of the reporter.
+- `uncalled-registry-refusal` (every runtime): a refusal raised by a registry
+  of no call, which a step catches and nothing shows, is red everywhere with
+  the refusal's line. Node, Deno and vitest without the reporter place this
+  run's manifest on that red run; Bun through the check and vitest with the
+  reporter place nothing.
 
 Pending timers:
 
@@ -902,14 +945,18 @@ The Bun check:
   from the scenario's own.
 - `bun-foreign-run` (Bun): two checks at once in one project may refuse one
   another.
+- `bun-other-file-red` (Bun): a failing plain test in another test file of the
+  run is red on every runtime; through the check it also withholds the
+  manifest (`bun-exit-disagrees`), where Node, Deno and vitest place it.
 - `bun-filter-unmet` (Bun): *(no test yet)* a name filter that reaches only unmet scenarios
   runs no end hook and exits 0.
 
 From earlier releases:
 
 - **Reporter output** (test counts, summary format) is each runtime's own.
-  `reporter-output` (Bun): Bun prints no line for a passing test when its
-  output is not a terminal.
+  `reporter-output` (Bun): Bun prints no line for a passing test when the
+  environment holds a coding agent's variable (`AGENT=1` or `CLAUDECODE=1`);
+  without one it prints the line, on a terminal or off one.
 - **Permissions**: only Deno needs a flag (`--allow-read`).
 - **The empty-filter refusal is per test file.** A filter aimed at a scenario
   in another test file reddens this one. That is deliberate: aim the filter at
@@ -1138,7 +1185,7 @@ features.
   |---|---|
   | node | `node --test --test-name-pattern "<Feature> :: <Scenario>" test/<file>.test.js` |
   | bun | `bun test -t "<Feature> :: <Scenario>" test/<file>.test.js` |
-  | Deno | `deno test --allow-read --filter "<Feature> :: <Scenario>" test/<file>.test.js` |
+  | Deno | `deno test --allow-read --no-check --filter "<Feature> :: <Scenario>" test/<file>.test.js` |
   | vitest | `vitest run -t "<Feature> :: <Scenario>"` (add the test file's path to run that file only) |
 
   On node a second, different `--test-name-pattern` is refused: run them one at
@@ -1206,7 +1253,7 @@ runner version the project pinned. It fills in the test file names.
 - Run one scenario with one name filter, aimed at the test file that holds it:
   - node: `node --test --test-name-pattern "<Feature> :: <Scenario>" test/<file>.test.js`
   - bun: `bun test -t "<Feature> :: <Scenario>" test/<file>.test.js`
-  - Deno: `deno test --allow-read --filter "<Feature> :: <Scenario>" test/<file>.test.js`
+  - Deno: `deno test --allow-read --no-check --filter "<Feature> :: <Scenario>" test/<file>.test.js`
   - vitest: `vitest run -t "<Feature> :: <Scenario>"`
 - On vitest keep `gherkin-node-test/vitest/reporter` in the config's `reporters`.
   Never pass `--reporter` on the command line: it drops that reporter. A run of
@@ -1434,6 +1481,10 @@ Be honest about what this buys: it is enforced by *your* build, not by the
 runner, and it proves a world key is spelled consistently — never that a
 step has assigned it. Keep `W`'s fields optional; a required field on a
 world that is born `{}` is a type-level claim no `Given` has made true yet.
+Node runs a `.ts` test file as it is from 22.18. Node 22.17 needs
+`--experimental-strip-types` (`node --experimental-strip-types --test`);
+without it, its `node --test` does not look for `.ts` test files, and in a
+project whose test files are all `.ts` it ends with 0 tests and exit `0`.
 
 The run-time half — *assigned* is a fact no type can promise — has a
 recipe, not a guarantee: a throwing accessor, used wherever a Then reads

@@ -27,7 +27,7 @@ const { NODE_TEST } = require('../fixtures/child-env');
 
 const ROOT = path.join(__dirname, '..');
 const OUT = path.join(ROOT, 'fixtures', '.manifest-out', 'core');
-const RED = path.join(ROOT, 'features', 'manifestfail');
+const RED = path.join(ROOT, 'fixtures', 'features', 'manifestfail');
 const isBun = !!process.versions.bun;
 const isDeno = !!(/** @type {any} */ (globalThis).Deno?.version?.deno);
 // Creating a symbolic link on Windows needs a privilege a CI user may lack (EPERM): the rows that make one are held there (D93, unit 15; no Windows host to judge them).
@@ -66,8 +66,8 @@ const redDefiners = {
   },
 };
 const RED_TEXT = '{"run-manifest":1}\n'
-  + '{"file":"../../../../features/manifestfail/red.feature","title":"fails","status":"failed"}\n'
-  + '{"file":"../../../../features/manifestfail/red.feature","title":"passes","status":"passed"}\n';
+  + '{"file":"../../../features/manifestfail/red.feature","title":"fails","status":"failed"}\n'
+  + '{"file":"../../../features/manifestfail/red.feature","title":"passes","status":"passed"}\n';
 
 /** The project's folder as a reader sees it: every name, sorted. @param {string} dir */
 const listing = (dir) => fs.readdirSync(dir).sort();

@@ -61,7 +61,7 @@ async function execute(bodies) {
 // exact bytes is the point: an absolute path leaking into a row is the defect
 // this format rule exists to prevent.
 const row = (/** @type {string} */ dir, /** @type {string} */ feature) => {
-  const file = ['..', '..', 'features', dir, feature].join('/');
+  const file = ['..', 'features', dir, feature].join('/');
   return (/** @type {string} */ title, /** @type {string} */ status) =>
     JSON.stringify({ file, title, status });
 };
@@ -256,7 +256,7 @@ test('manifest: rows sort by code point, not UTF-16 code unit', () => {
 });
 
 test('manifest: a malformed manifest option throws a TypeError at load', () => {
-  const dir = path.join(__dirname, '..', 'features', 'good');
+  const dir = path.join(__dirname, '..', 'fixtures', 'features', 'good');
   const definers = { 'counter': () => {} };
   assert.throws(
     () => runFeatures(dir, definers, /** @type {any} */ ({ manifest: 42 })),

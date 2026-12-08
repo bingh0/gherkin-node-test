@@ -12,11 +12,11 @@ const fails = () => { throw new Error('still fails, as declared'); };
 module.exports = {
   // no definer at all (an empty folder, refused at load)
   none: {},
-  // features/manifest (test/manifest.test.js)
+  // fixtures/features/manifest (test/manifest.test.js)
   mixed: {
     mixed: (reg) => reg.define('a bound step', () => {}).define('a bound step that still fails', fails),
   },
-  // features/manifestfail
+  // fixtures/features/manifestfail
   red: {
     red: (reg) => {
       reg.define('a failing step', () => { throw new Error('red'); });
@@ -25,7 +25,7 @@ module.exports = {
   },
   // a folder of one astral.feature whose steps say "ok"
   astral: { astral: (reg) => reg.define('ok', () => {}) },
-  // features/account (test/steps/run-manifest.steps.js)
+  // fixtures/features/account (test/steps/run-manifest.steps.js)
   account: {
     mixed: (reg) => {
       reg.define(/^a bound step$/, () => {});
@@ -36,7 +36,7 @@ module.exports = {
       reg.define(/^the outcome is visible$/, () => {});
     },
   },
-  // features/account with the @todo scenario's step now passing
+  // fixtures/features/account with the @todo scenario's step now passing
   staleAccount: {
     mixed: (reg) => {
       reg.define(/^a bound step$/, () => {});
@@ -45,7 +45,7 @@ module.exports = {
       reg.define(/^the outcome is visible$/, () => {});
     },
   },
-  // features/twofiles
+  // fixtures/features/twofiles
   twofiles: {
     aa: (reg) => { reg.define(/^a bound step$/, () => {}); reg.define(/^the outcome is visible$/, () => {}); },
     zz: (reg) => { reg.define(/^a bound step$/, () => {}); reg.define(/^the outcome is visible$/, () => {}); },

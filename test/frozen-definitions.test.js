@@ -206,7 +206,7 @@ function stub() {
   return { t, bodies };
 }
 
-const TWO = path.join(ROOT, 'features', 'twofiles');
+const TWO = path.join(ROOT, 'fixtures', 'features', 'twofiles');
 /** @type {{ reg: any }} */
 const stash = { reg: null };
 

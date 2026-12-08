@@ -12,7 +12,7 @@ import { lintFeature, runFeatures } from '../../vitest.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-runFeatures(path.join(here, '..', '..', 'features', 'good'), {
+runFeatures(path.join(here, '..', 'features', 'good'), {
   'counter': (reg) => {
     reg.define(/^a counter at (\d+)$/, (w, n) => { w.count = Number(n); });
     reg.define(/^I add (\d+)$/, (w, n) => { w.count += Number(n); });
@@ -32,7 +32,7 @@ fs.rmSync(manifestFile, { force: true });
 // The @todo inversion under the adapter runtime: the declared failure is
 // tolerated (this registered test passes) — the lane fails if vitest ever
 // gates on it. Stale-@todo redness is pinned by the native lanes.
-runFeatures(path.join(here, '..', '..', 'features', 'todotag'), {
+runFeatures(path.join(here, '..', 'features', 'todotag'), {
   'flaky': (reg) => reg.define('boom', () => { throw new Error('todo failure'); }),
 });
 
@@ -46,7 +46,7 @@ afterAll(() => {
   // Literal relative path — rows are recorded relative to the manifest's own
   // directory (fixtures/.manifest-out), even though runFeatures below is
   // handed an absolute dir.
-  const file = '../../features/partial/partial.feature';
+  const file = '../features/partial/partial.feature';
   const row = (title, status) => JSON.stringify({ file, title, status });
   expect(fs.readFileSync(manifestFile, 'utf8')).toBe([
     '{"run-manifest":1}',
@@ -57,7 +57,7 @@ afterAll(() => {
   ].join('\n') + '\n');
 });
 
-runFeatures(path.join(here, '..', '..', 'features', 'partial'), {
+runFeatures(path.join(here, '..', 'features', 'partial'), {
   'partial': (reg) => { reg.define(/^a bound step$/, () => {}); },
 }, {
   wip: [{ feature: 'partial', scenarios: ['pending thing', 'pending sweep <k>'] }],

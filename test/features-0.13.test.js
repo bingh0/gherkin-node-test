@@ -73,4 +73,6 @@ runFeatures(path.join(__dirname, '..', 'scope', '0.13', 'features'), {
       'In the Rust runner a case marker written after the ^ binds a sentence differing only in capitals',
     ] },
   ],
+  // The contract's own manifest, committed beside the contract (unit 29d), so that the trace tool does not read these scenarios as never run. A child run started by test/invisible-characters.test.js places its account in its own scratch (GNT_CHILD_MANIFEST), so that a whole-suite run has one writer of the committed file.
+  manifest: process.env.GNT_CHILD_MANIFEST || path.join(__dirname, '..', 'scope', '0.13', 'features', 'run-manifest.ndjson'),
 });

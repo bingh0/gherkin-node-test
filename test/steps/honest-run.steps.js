@@ -273,7 +273,7 @@ module.exports = (reg) => {
   // quietly stopped being an And-after-Then.
   reg.define(/^a scenario whose last step is written with And and follows a Then$/, (w) => {
     w.fixture = 'failrole.fixture.js';
-    w.childFeature = path.join(ROOT, 'features', 'failrole', 'role.feature');
+    w.childFeature = path.join(ROOT, 'fixtures', 'features', 'failrole', 'role.feature');
     const steps = parseFeature(fs.readFileSync(w.childFeature, 'utf8'), w.childFeature).scenarios[0].steps;
     const last = steps[steps.length - 1];
     assert.strictEqual(last.keyword, 'And', 'the premise holds: the last step is written And');
@@ -289,7 +289,7 @@ module.exports = (reg) => {
 
   reg.define(/^a scenario whose Then fails an assertion that carries a diff$/, (w) => {
     w.fixture = 'faildiff.fixture.js';
-    const file = path.join(ROOT, 'features', 'faildiff', 'diff.feature');
+    const file = path.join(ROOT, 'fixtures', 'features', 'faildiff', 'diff.feature');
     const steps = parseFeature(fs.readFileSync(file, 'utf8'), file).scenarios[0].steps;
     assert.strictEqual(steps[steps.length - 1].keyword, 'Then', 'the premise holds: the failing step is a Then');
     const src = fs.readFileSync(path.join(ROOT, 'fixtures', w.fixture), 'utf8');
@@ -585,7 +585,7 @@ module.exports = (reg) => {
     const out = w.spawned.out;
     const line = refusalLine(out);
     assert.ok(line, `the runner printed its refusal:\n${out}`);
-    assert.ok(line.includes(`in ${JSON.stringify(path.join(ROOT, 'features', 'trio'))};`), `names the directory: ${line}`);
+    assert.ok(line.includes(`in ${JSON.stringify(path.join(ROOT, 'fixtures', 'features', 'trio'))};`), `names the directory: ${line}`);
   });
 
   reg.define(/^the refusal says the filter ran no scenario$/, (w) => {

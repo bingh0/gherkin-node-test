@@ -14,9 +14,9 @@ const { spawnSync } = require('node:child_process');
 const ROOT = path.join(__dirname, '..', '..', '..');
 const OUT = path.join(ROOT, 'fixtures', '.manifest-out', 'shard');
 
-// Step definers for the corpora the scenarios shard: features/sharded (alpha,
-// beta, gamma), features/sharded-rich (one, two, three: every row status, an
-// outline, hostile titles) and features/twofiles (aa, zz). Written as a module
+// Step definers for the corpora the scenarios shard: fixtures/features/sharded (alpha,
+// beta, gamma), fixtures/features/sharded-rich (one, two, three: every row status, an
+// outline, hostile titles) and fixtures/features/twofiles (aa, zz). Written as a module
 // of the generated project so every spec file imports the same definers.
 const DEFS = `
 const bound = (reg) => { reg.define(/^a bound step$/, () => {}); reg.define(/^the outcome is visible$/, () => {}); };
@@ -78,8 +78,8 @@ export const pick = (defs, names) => Object.fromEntries(Object.entries(defs).fil
 const SEED_TEXT = '{"run-manifest":1}\n{"file":"seed.feature","title":"already here","status":"passed"}\n';
 const SEED_TIME = new Date('2001-01-01T00:00:00Z');
 
-const CORPUS = { sharded: 'features/sharded', shardedRed: 'features/sharded', lastRed: 'features/sharded', gammaBare: 'features/sharded',
-  twoWorlds: 'features/twofiles', richDefs: 'features/sharded-rich', twofiles: 'features/twofiles', twofilesRed: 'features/twofiles',
+const CORPUS = { sharded: 'fixtures/features/sharded', shardedRed: 'fixtures/features/sharded', lastRed: 'fixtures/features/sharded', gammaBare: 'fixtures/features/sharded',
+  twoWorlds: 'fixtures/features/twofiles', richDefs: 'fixtures/features/sharded-rich', twofiles: 'fixtures/features/twofiles', twofilesRed: 'fixtures/features/twofiles',
   // two feature files declaring one feature name; two with one test name (D96, D145)
   samename: 'fixtures/names/samename', sharedtest: 'fixtures/names/sharedtest',
   // a folder whose only scenario has no step code (D32)

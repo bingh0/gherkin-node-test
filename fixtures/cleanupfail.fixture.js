@@ -5,7 +5,7 @@
 const path = require('node:path');
 const { runFeatures } = require('../index');
 
-runFeatures(path.join(__dirname, '..', 'features', 'cleanupfail'), {
+runFeatures(path.join(__dirname, 'features', 'cleanupfail'), {
   'cleanup': (reg) => {
     reg.define('a start', (w) => { w.defer(() => { throw new Error('the cleanup itself broke'); }); });
     reg.define('a check that passes', () => {});

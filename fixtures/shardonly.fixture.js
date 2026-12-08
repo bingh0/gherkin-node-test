@@ -6,4 +6,4 @@
 const path = require('node:path');
 const { runFeatures } = require('../index');
 
-runFeatures(path.join(__dirname, '..', 'features', 'sharded'), {}, { only: ['alpha'] });
+runFeatures(path.join(__dirname, 'features', 'sharded'), {}, { only: ['alpha'] });

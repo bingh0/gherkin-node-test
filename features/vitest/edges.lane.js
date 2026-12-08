@@ -496,7 +496,7 @@ test('R1: a filter that matched only a consumer\'s own test.todo gets the genera
 });
 
 test('R3a: a skipped test is credited to the scenario with the longest title: a prefix title is not explained by it', () => {
-  // features/sharded/alpha.feature has "alpha passes" and "alpha passes again".
+  // fixtures/features/sharded/alpha.feature has "alpha passes" and "alpha passes again".
   const layout = three();
   layout['alpha.vitest-spec.mjs'] = { ...layout['alpha.vitest-spec.mjs'], skipScenario: 'passes again', noopScenario: 'alpha passes' };
   const run = runShardProject('r3a-longest', layout, { seed: SEED });

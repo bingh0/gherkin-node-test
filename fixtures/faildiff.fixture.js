@@ -6,7 +6,7 @@ const path = require('node:path');
 const assert = require('node:assert');
 const { runFeatures } = require('../index');
 
-runFeatures(path.join(__dirname, '..', 'features', 'faildiff'), {
+runFeatures(path.join(__dirname, 'features', 'faildiff'), {
   'diff': (reg) => {
     reg.define('a start', () => {});
     reg.define('the colours match', () => {

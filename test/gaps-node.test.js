@@ -8,6 +8,9 @@
 // (or a later release of the runner) closes it. Each starts a real Node.
 //
 // Gaps pinned by a test of the unit that declared them (gap : test file : test name):
+//  a refusal of the call's own registry, caught and shown by a stub run, ends green with the manifest withheld and no line (`caught-refusal-green`; D170) : test/one-manifest-rule.test.js : Node, as it is (a question for the owner): the same project ends green with no line, the earlier manifest unchanged
+//  a refusal of a registry of no call, caught, nothing showing it: red, and this run's manifest is placed (`uncalled-registry-refusal`; D152) : test/one-manifest-rule.test.js : Node, as it is (D152): the same project is red with the refusal's line, and the manifest, which answers for its own call, is placed
+//  a failing plain test in another test file of the run: Node places this run's manifest on the red run, where Bun through the check withholds it (`bun-other-file-red`; unit 30b) : test/gaps-bun.test.js : Bun gap "another test file's failing test": through the check a failing plain test in another test file withholds the manifest (bun-exit-disagrees); Node, Deno and vitest with the reporter place it on the same red run (the controls)
 //  run of one test file by path judged for a test-file skip (D160) : test/file-skips-full-run.test.js : declared limit (D160): Node and Deno give the test file no sign of what the run was asked to run (measured: argv, execArgv and environment are the same for a path and for none), so a run of one test file by path is judged
 //  same, with no manifest (D160 with D162) : test/file-skips-full-run.test.js : declared limit (D160 with D162): a run of one test file by its path, no manifest, is judged on Node, Deno and plain Bun (no sign of the path)
 //  --test-shard run not judged for a test-file skip : test/file-skips-full-run.test.js : 2R-2.2: a shard of Node's own test files (--test-shard=1/2) is not judged for a test file skip, manifest or none

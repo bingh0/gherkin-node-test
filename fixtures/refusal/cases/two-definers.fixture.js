@@ -6,7 +6,7 @@
 const path = require('node:path');
 const { runFeatures } = require('../../../index');
 
-runFeatures(path.join(__dirname, '..', '..', '..', 'features', 'twofiles'), {
+runFeatures(path.join(__dirname, '..', '..', 'features', 'twofiles'), {
   aa: (reg) => {
     try { reg.define(/^the counter is (\d+)$/g, () => {}); } catch { /* caught */ }
   },

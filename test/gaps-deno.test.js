@@ -8,6 +8,8 @@
 // (or a later release of the runner) closes it. Each starts a real Deno.
 //
 // Gaps pinned by a test of the unit that declared them (gap : test file : test name):
+//  a refusal of the call's own registry, caught and shown by a stub run, ends green with the manifest withheld and no line (`caught-refusal-green`; D170) : test/one-manifest-rule.test.js : Deno, as it is (a question for the owner): the same project ends green with no line, the earlier manifest unchanged
+//  a failing plain test in another test file of the run: Deno places this run's manifest on the red run, where Bun through the check withholds it (`bun-other-file-red`; unit 30b) : test/gaps-bun.test.js : Bun gap "another test file's failing test": through the check a failing plain test in another test file withholds the manifest (bun-exit-disagrees); Node, Deno and vitest with the reporter place it on the same red run (the controls)
 //  a Node-kind worker's failure is not seen (D84, D124) : test/place-at-exit.test.js : Deno gap: a Node-kind worker's failure reaches no listener of the runner, even while its scenario runs: no failure-outside-step line; red from unreported-worker, the earlier manifest unchanged (unit 10)
 //  work in flight when the test file ends (a child process): its failure comes after the placing (D154) : test/place-at-exit.test.js : Deno gap: a child process the last scenario leaves is still running when the test file ends: its failure is never seen, green, this run's manifest placed (a declared limit)
 //  a rejection an end hook leaves unhandled comes after the placing : test/place-at-exit.test.js : D151 on Deno: an end hook leaves a rejection nobody handles: red, one line, this run's manifest placed (declared gap)

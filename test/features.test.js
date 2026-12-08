@@ -7,8 +7,8 @@
 // stub-registered sub-runs of the very runner executing them.
 //
 // Discovery decision (ruled 2026-08-03): runFeatures discovers FLAT — the
-// fixture corpus under features/<name>/ is invisible to this call, so the
-// contract tier and the corpus share the directory without collision.
+// fixture corpus under fixtures/features/<name>/ is invisible to this call, so
+// the contract tier and the corpus never share a directory.
 //
 // The wip register below is the debt ledger: every entry is a scenario whose
 // contract deliberately LEADS the code (0.9.0 work), listed by source title.

@@ -1469,3 +1469,23 @@ D168 2026-12-03 [V] ratifies D164
   resp: Close it [V]
   touches: D164
 # D164 restates a ruling the owner made himself (D130); asked as its own question with two options after a plain-words briefing, the owner chose the first, recorded here as the ratification
+
+D169 2026-12-06 [I>V] amends D152
+  trig: a step raises a refusal from a registry that is not one of the call's, and catches it, in a call that asked for a manifest, on a runtime where the call's recorder counted every refusal raised while it lived: Bun, vitest's placing at the end of a file, and a whole call under the vitest reporter [I>V]
+  resp: the question of D152 is asked the same way on every runtime for a whole call: a refusal withholds the call's manifest only when a registry of that call raised it, or no registry did; Bun, vitest's placing at the end of a file and a whole call under the vitest reporter no longer withhold for a refusal of another registry; where Bun's check ends red on a withheld manifest, one line says that the manifest was not placed and why, as D134 requires; a shard under the vitest reporter keeps the older window, and the reporter says which part is missing [I>V]
+  sib: none -- one suite that gets its manifest on two runtimes and a silent red on a third is what this ends
+  serves: N3 N1 N4
+  touches: D134 D152
+# The build, unit 29, 2026-12-06: the first review's finding F1. With a manifest asked for the 0.13 scenarios, a full run on Bun through the check ended red with nothing printed: the contract's own steps raise 51 refusals on purpose from registries of their own, and Bun's recorder counted them where Node's and Deno's did not. Three options after a plain-words briefing (Bun takes the question Node and Deno ask, the interviewer's recommendation; Bun stays stricter and the difference is declared; Node and Deno take Bun's stricter rule). The owner: "with extra code or helpers, we try to have as close of a behavior between all 3 engines that we can, and document the differences. if it's incredibly expensive or technically infeasible, we note it. it seems in this specific instance, we can commonize the behaviors of the manifest to be close enough?" On 2026-12-07 he took the same change for a whole call under the vitest reporter ("ok on the fixes"), which a reviewer had found green with no manifest and no line
+# roads not taken: Bun left stricter with a declared difference (the contract's steps would raise their refusals in child processes on Bun only); every refusal on the process's record counted on every runtime (D152's own road not taken, and the runner's own suite rewritten)
+
+D170 2026-12-07 [I>V]
+  trig: the transcription of the older scenarios that D1 defers begins, or a project is misled by an older manifest left in place under a green run [I>V]
+  resp: until then, on Node and Deno a refusal of the call's own registry that a stub run showed and the step caught ends green with the manifest withheld and no line; the README lists it among the differences between runtimes, and a test pins it as it is; bringing Node and Deno to Bun's answer, red with one line, turns runs red that are green today and waits for a census of real projects [I>V]
+  sib: none -- a change of verdict on the main runtime inside a release that goes out as built is what this avoids
+  -> fence-deferred green-with-a-withheld-manifest
+  serves: N1 N4
+  touches: D134 D169
+# The build, unit 29, 2026-12-07: the review of step c, finding F1, second case. D134 says such a run cannot be green. Two options after a plain-words briefing (close it now on Node and Deno; declare it and close it with the port, the interviewer's recommendation). The owner had asked that 0.13 stay "lean and focused without major changes to feature files or major breakage risk"; on the two cases together: "ok on the fixes"
+# roads not taken: closed in 0.13 (a few lines of code, and a green run turned red with no census of who meets it)
+

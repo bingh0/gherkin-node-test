@@ -31,7 +31,7 @@ const isDeno = !!(/** @type {any} */ (globalThis).Deno?.version?.deno);
   reg.define(/^a counter at (\d+)$/, (w, n) => { w.count = Number(n); });
   reg.define(/^I add (\d+)$/, (w, n) => { w.count += Number(n); });
   reg.define(/^the counter is (\d+)$/, (w, n) => assert.strictEqual(w.count, Number(n)));
-  runFeatureFile(path.join(__dirname, '..', 'features', 'good', 'counter.feature'), reg);
+  runFeatureFile(path.join(__dirname, '..', 'fixtures', 'features', 'good', 'counter.feature'), reg);
 }
 
 /**
@@ -197,7 +197,7 @@ test('runFeatures: a wip basename naming no feature file FAILS the run', () => {
 
 test('runFeatures: malformed and conflicting wip entries throw a TypeError at load', () => {
   const { runFeatures } = require('../index');
-  const dir = path.join(__dirname, '..', 'features', 'partial');
+  const dir = path.join(__dirname, '..', 'fixtures', 'features', 'partial');
   const definers = { 'partial': () => {} };
   assert.throws(
     () => runFeatures(dir, definers, /** @type {any} */ ({ wip: [{ feature: 'partial' }] })),
@@ -304,7 +304,7 @@ test('runFeatures: node isolation=none cannot falsely trip the one-call rule', (
 
 test('runFeatures: a non-function definer throws a TypeError at load', () => {
   const { runFeatures } = require('../index');
-  const boom = () => runFeatures(path.join(__dirname, '..', 'features', 'good'),
+  const boom = () => runFeatures(path.join(__dirname, '..', 'fixtures', 'features', 'good'),
     /** @type {any} */ ({ 'counter': 42 }));
   assert.throws(boom, /definer for "counter" must be a function, got number/);
   // A THROWING call must not consume the file's one-call slot — the documented
@@ -349,7 +349,7 @@ const manifestOut = (/** @type {string} */ name) =>
 // the manifest's own directory (fixtures/.manifest-out here); see
 // test/manifest.test.js for why the bytes are pinned.
 const manifestRow = (/** @type {string} */ dir, /** @type {string} */ feature) => {
-  const file = ['..', '..', 'features', dir, feature].join('/');
+  const file = ['..', 'features', dir, feature].join('/');
   return (/** @type {string} */ title, /** @type {string} */ status) =>
     JSON.stringify({ file, title, status });
 };
@@ -408,7 +408,7 @@ test('runFeatures: a name-filtered run never writes the manifest', () => {
 // exit status AND its output. The three-scenario trio fixture is the subject;
 // features/honest-run.feature binds the same three runs as scenarios.
 
-const TRIO_DIR = JSON.stringify(path.join(__dirname, '..', 'features', 'trio'));
+const TRIO_DIR = JSON.stringify(path.join(__dirname, '..', 'fixtures', 'features', 'trio'));
 const GUARD = /gherkin-node-test: [^\n]*(?:ran no scenario|left no scenario|matched no runnable scenario, only wip-held ones|a scenario it matched has no step code)[^\n]*/;
 const nodeOnly = isBun || isDeno ? 'node-only: the filter text, the skip pattern and the second-filter refusal exist only on node' : false;
 

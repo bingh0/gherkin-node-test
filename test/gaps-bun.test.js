@@ -24,12 +24,15 @@
 // Not yet pinned, findings for the next builder: (1) a name filter that reaches only unmet scenarios runs no end hook on Bun and exits 0, all-unmet not judged (DESIGN.md, unit 12): test/host-needs-run.test.js's row "all-unmet: a run in which nothing ran is red ..." judges Node, Deno and vitest; its Bun side was not read. (2) a call bound to another runner in a plain Bun program is not judged for test-file skips (D164, unit 13): test/bun-bound-runner.test.js pins that no manifest is placed there, not the missing skip judgement.
 //
 //  two checks at once in one project may refuse one another (`bun-foreign-run`; first review, F3) : test/bun-check-table.test.js : a pending file of another run: bun-foreign-run
+//  a refusal of the call's own registry, caught and shown by a stub run: Bun is red with one line where Node and Deno are green (`caught-refusal-green`; D170) : test/one-manifest-rule.test.js : Bun: a refusal of the call that a stub run of its step showed, the step catching it: red, one line says the manifest was withheld and why
+//  a refusal of a registry of no call, caught, nothing showing it: the check places nothing where Node places (`uncalled-registry-refusal`) : test/one-manifest-rule.test.js : Bun: a step feeds a registry of no call a refused pattern and catches the refusal, nothing showing it: red, the refusal's line; the check places nothing
 //
 // Gaps whose new test is here:
 //  an explicit exit in a user end hook hides a test-file skip on Bun without the check (second read, item 2; the older test of that name runs Node only)
 //  a failing worker of the browser kind is not reported by Bun (D97, D126; second read, item 2: the test D126 asks for)
 //  a static ESM import of node:timers or node:timers/promises is not shared with the CommonJS object, so a timer set through it is not counted (first review, F4)
-//  Bun prints no line for a passing test under a coding agent's variable (the README's first line of differences says "when its output is not a terminal": see the test); the passing scenarios are read from its JUnit report
+//  Bun prints no line for a passing test under a coding agent's variable (the README's line `reporter-output`); the passing scenarios are read from its JUnit report
+//  a failing plain test in another test file of the run withholds the manifest through the check, where Node, Deno and vitest place it (the README's line `bun-other-file-red`; unit 30b)
 const test = require('node:test');
 const assert = require('node:assert');
 const { spawnSync } = require('node:child_process');
@@ -47,10 +50,10 @@ const ROOT = path.join(__dirname, '..');
 // Unit 28 (the first CI run): the cause of this gap is not the terminal. Bun 1.4.4 and 1.4.5 print no `(pass)` line
 // where the environment holds a coding agent's variable (AGENT=1; CLAUDECODE=1 where AGENT is not set), and print it where it
 // does not, on a terminal or off one. Every earlier run of this test was under such an agent, where the missing line
-// was read as "off a terminal"; on CI and in a person's own shell the line is there. The gap's name is kept as the
-// README and DESIGN.md write it (they are not this unit's to change: a question for the owner in the hand-over). The
+// was read as "off a terminal"; on CI and in a person's own shell the line is there. Unit 30 gave the gap its true
+// name here, in the README's line `reporter-output` and in DESIGN.md's row (it was "reporter output off a terminal"). The
 // test sets the variable itself, both ways, so that it reads the same under an agent, in a shell and on CI.
-test('Bun gap "reporter output off a terminal": under a coding agent\'s variable (AGENT=1) a passing test prints no line of its own, without it it does; a failing one does both ways; the JUnit report holds both', { timeout: 120000 }, () => {
+test('Bun gap "reporter output under a coding agent\'s variable": under a coding agent\'s variable (AGENT=1) a passing test prints no line of its own, without it it does; a failing one does both ways; the JUnit report holds both', { timeout: 120000 }, () => {
   /** @param {Record<string, string>} extra */
   const bun = (extra) => {
     const r = spawnSync('bun', ['test', './fixtures/verdict/suite.fixture.js'], { cwd: ROOT, encoding: 'utf8', env: { ...plainReporterEnv(process.env), NO_COLOR: '1', NODE_TEST_CONTEXT: '', ...extra } });
@@ -61,7 +64,7 @@ test('Bun gap "reporter output off a terminal": under a coding agent\'s variable
   const agent = bun({ AGENT: '1' });
   assert.ok(agent.includes('(fail) Verdict :: fails at its step'), `a failing test prints its line:\n${agent}`);
   assert.ok(!agent.includes('(pass) Verdict :: plain pass'),
-    `${closed('reporter output off a terminal', 'Bun prints no line for a pass under a coding agent\'s variable (the verdict oracle reads its JUnit report instead; drop that branch of verdictOf)')}\n${agent}`);
+    `${closed('reporter output under a coding agent\'s variable', 'Bun prints no line for a pass under a coding agent\'s variable (the verdict oracle reads its JUnit report instead; drop that branch of verdictOf)')}\n${agent}`);
   // The control: the variable is the cause. Without it the same run, off a terminal, prints the pass.
   const plain = bun({});
   assert.ok(plain.includes('(fail) Verdict :: fails at its step'), `a failing test prints its line:\n${plain}`);
@@ -106,4 +109,35 @@ test('Bun gap "explicit exit in a user end hook": a test-file skip is hidden (gr
   const hidden = bun("require('bun:test').afterAll(() => process.exit(0));\n");
   assert.ok(hidden.status === 0 && !hidden.out.includes('untagged-skip'),
     `${closed('explicit exit in a user end hook', 'an explicit exit in a user end hook hides a test-file skip on Bun without the check')}\n${hidden.out}`);
+});
+
+// Unit 30b (the owner's answer to unit 30's sixth question): the README's line `bun-other-file-red`. One call with a
+// manifest in one test file, one plain test that fails in another test file of the same run. The run is red on every
+// runtime. Through the check Bun places nothing (`bun-exit-disagrees`, D94: the check cannot tell this failure from work
+// left by the call's file) and the run's pending file stays as its record. The controls: Node, Deno and vitest with the
+// reporter place this run's manifest on the same red run.
+const ONE = 'Feature: Sandboxed\n  Scenario: a sandboxed run is confined\n    Given a thing\n';
+const THIS_RUN_ROW = '{"file":"sandbox.feature","title":"a sandboxed run is confined","status":"passed"}';
+test('Bun gap "another test file\'s failing test": through the check a failing plain test in another test file withholds the manifest (bun-exit-disagrees); Node, Deno and vitest with the reporter place it on the same red run (the controls)', { timeout: 240000 }, () => {
+  /** @param {'Node' | 'Bun' | 'Deno' | 'vitest'} rt */
+  const on = (rt) => {
+    const testFn = rt === 'vitest' ? "const { test } = await import('vitest');" : `const { test } = require('${rt === 'Bun' ? 'bun:test' : 'node:test'}');`;
+    return runCase(rt, {
+      features: { 'sandbox.feature': ONE }, files: { [MANIFEST]: SEED }, body: '', read: [MANIFEST],
+      entries: {
+        claims: `runFeatures('features', { sandbox: (reg) => { reg.define(/^a thing$/, () => {}); } }, { manifest: ${JSON.stringify(MANIFEST)} });\n`,
+        other: `${testFn}\ntest('a plain test that fails', () => { throw new Error('FIXTURE: plain red'); });\n`,
+      },
+    });
+  };
+  for (const rt of /** @type {const} */ (['Node', 'Deno', 'vitest'])) {
+    const control = on(rt);
+    assert.ok(control.status !== 0 && control.out.includes('FIXTURE: plain red'), `the control on ${rt} is red by the plain test:\n${control.out}`);
+    assert.ok((control.read[MANIFEST] ?? '').includes(THIS_RUN_ROW), `the control on ${rt} places this run's manifest:\n${control.read[MANIFEST]}\n${control.out}`);
+  }
+  const bun = on('Bun');
+  assert.ok(bun.status !== 0 && bun.out.includes('FIXTURE: plain red'), `Bun is red by the plain test:\n${bun.out}`);
+  assert.ok(bun.read[MANIFEST] === SEED && bun.out.includes('error[bun-exit-disagrees]'),
+    `${closed('another test file\'s failing test', 'through the check a failing plain test in another test file of the run withholds the manifest, where Node, Deno and vitest place it')}\n${bun.out}\n${bun.read[MANIFEST]}`);
+  assert.ok((bun.pending?.[MANIFEST] ?? '').includes(THIS_RUN_ROW), `the run's pending file stays as its record:\n${bun.pending?.[MANIFEST]}`);
 });
