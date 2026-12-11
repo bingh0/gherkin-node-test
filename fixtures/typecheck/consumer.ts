@@ -5,8 +5,8 @@
 // type, which an `export =` module only exports as a value.) Run via
 // `npm run typecheck`; the CI vitest lane runs it too. Never executed.
 import {
-  bindRunner, lintFeature, parseFeature, StepRegistry,
-  type DataTable, type Definer, type Registry, type StepFn,
+  bindRunner, GherkinSyntaxError, lintFeature, need, parseFeature, StepRegistry,
+  runFeatures, type DataTable, type Definer, type ManifestStatus, type NeedDeclaration, type ParsedFeature, type Registry, type StepFn,
 } from 'gherkin-node-test';
 import * as vitestEntry from 'gherkin-node-test/vitest';
 import Reporter from 'gherkin-node-test/vitest/reporter';
@@ -24,6 +24,20 @@ export function typecheckMainEntry(): void {
     // 0.6.0 rule names are part of the LintFinding union:
     if (f.rule === 'duplicate-title' || f.rule === 'unused-column') void f.severity;
   }
+
+  // 0.13.0: a refused character, as the parser raises it and as the lint reports it.
+  try {
+    parseFeature('Feature: F\u200B\n', 'f.feature');
+  } catch (e) {
+    if (e instanceof GherkinSyntaxError && e.rule === 'invisible-character') {
+      const column: number | undefined = e.column;
+      const codePoint: number | undefined = e.codePoint;
+      void column; void codePoint;
+    }
+  }
+  for (const f of lintFeature('Feature: F\u200B\n', 'f.feature')) if (f.rule === 'invisible-character') void f.line;
+  const found = new GherkinSyntaxError('f.feature:1: error[invisible-character]: x', 1, 'invisible-character', { column: 1, codePoint: 0x200B });
+  void found;
 
   const reg = new StepRegistry();
   reg.define(/^a$/, (w) => { void w; });
@@ -103,6 +117,40 @@ export function typecheckVitestEntry(): void {
   vitestEntry.runFeatures('features', { counter: definer }, { wip, manifest: 'features/run-manifest.ndjson' });
   vitestEntry.runFeature(vitestEntry.parseFeature('Feature: F\nScenario: s\n  Given a\n  Then b\n'), reg);
   void vitestEntry.lintFeature('Feature: F\n');
+  // 0.13.0 host needs: the same declaration type from both entry points.
+  const sandbox: vitestEntry.NeedDeclaration = vitestEntry.need('sandbox', 'These scenarios start a sandbox.', () => true);
+  vitestEntry.runFeatures('features', {}, { needs: [sandbox], everyNeedMet: true });
+}
+
+export function typecheckHostNeeds(): void {
+  // 0.13.0: a declaration is opaque; two copies of the package accept each other's.
+  const declared: NeedDeclaration = need('sandbox', 'These scenarios start a sandbox.', () => false);
+  bindRunner(() => {}).runFeatures('features', {}, { needs: [declared] });
+  // @ts-expect-error everyNeedMet takes only true
+  bindRunner(() => {}).runFeatures('features', {}, { needs: [declared], everyNeedMet: false });
+  // @ts-expect-error a plain object is not a declaration
+  bindRunner(() => {}).runFeatures('features', {}, { needs: [{ name: 'sandbox' }] });
+  // @ts-expect-error the check answers a boolean
+  need('sandbox', 'These scenarios start a sandbox.', () => 'yes');
+  const rule: string = new GherkinSyntaxError('m', 1, 'near-miss-need-tag', undefined, { tag: '@need:x' }).rule;
+  void rule;
+  // The main entry's runFeatures takes the same options, and a status an unmet scenario is recorded with is part of the type.
+  runFeatures('features', {}, { needs: [declared], everyNeedMet: true });
+  const status: ManifestStatus = 'unmet';
+  void status;
+  // A lint finding can be this rule; a hand-built ParsedFeature needs no tagLines.
+  for (const f of lintFeature('Feature: F\n')) if (f.rule === 'near-miss-need-tag') void f.severity;
+  const built: ParsedFeature = { feature: 'F', featureLine: 1, background: [], scenarios: [], outlines: [], narrative: [], file: 'f.feature' };
+  void built;
+  // A register hook is told the reason of an unmet scenario's skip: a string as well as a boolean.
+  runFeatures('features', {}, { needs: [declared] }, (_title, opts) => {
+    const skip: boolean | string | undefined = opts.skip;
+    const narrowed: string | true | undefined = skip === false ? undefined : skip;
+    void narrowed;
+    // @ts-expect-error opts.skip is no longer a bare boolean
+    const onlyBoolean: boolean | undefined = opts.skip;
+    void onlyBoolean;
+  });
 }
 
 // Two shapes a consumer wrote against 0.12.0 that must keep compiling whatever

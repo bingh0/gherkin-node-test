@@ -1,0 +1,486 @@
+{
+ "title": "How a sentence becomes a test an agent cannot quietly bend",
+ "alt": "One example in five steps: you ask an agent for one change, an interview turns two sentences into a scenario, each scenario line is bound to code, and when a change request breaks the old promise, the agent's own tests pass while the scenario you own goes red and has to be satisfied.",
+ "desc": "Five steps. You ask an agent for one change and it also changes something you did not ask about, yet its tests still pass. An interview turns two sentences into a scenario. Each scenario line is bound to code. When a change request makes the agent rewrite sign-up, the agent that owns its tests updates them to fit its new code and nobody notices, while the scenario you own goes red, the new code has to pass it too, and the agent must repair the code.",
+ "layout": {
+  "width": 840,
+  "height": 598,
+  "margin": 20,
+  "top": 0,
+  "rowHeight": 36,
+  "stripY": 32,
+  "stripLabelSize": "small",
+  "scenario": {
+   "col": 6,
+   "y0": 96,
+   "stepDy": 34,
+   "stepPitch": 66,
+   "codeDy": 22,
+   "codePitch": 20,
+   "captionY": 392,
+   "captionPitch": 26,
+   "bindCaptionY": 410
+  },
+  "lanes": {
+   "x": [
+    20,
+    428
+   ],
+   "w": 392,
+   "y": 160,
+   "h": 372,
+   "titleDy": 28,
+   "rowH": 24,
+   "pad": 14,
+   "requestY": 78,
+   "closingY": 542,
+   "closingH": 40,
+   "beatY": 86,
+   "beatPitch": 28,
+   "bodyDy": 76,
+   "ruleDy": 12
+  },
+  "shiftY": 69
+ },
+ "sizes": {
+  "body": {
+   "font": 17,
+   "cell": 10.2
+  },
+  "small": {
+   "font": 14,
+   "cell": 8.4
+  }
+ },
+ "timing": {
+  "fade": 0.8,
+  "loopFade": 0.8,
+  "plainOut": 0.8,
+  "travelAt": 0.8,
+  "travel": 0.8,
+  "furnitureGap": 0.1,
+  "keywordStep": 0.3,
+  "bindAt": 0.8,
+  "bindStep": 0.5,
+  "bindCaptionGap": 0.2,
+  "slide": 0.4,
+  "overlap": 0.3,
+  "captionGap": 1.5,
+  "codeFade": 0.3
+ },
+ "moves": [
+  {
+   "id": "pain",
+   "label": "The pain",
+   "kind": "stack",
+   "hold": 8,
+   "items": [
+    {
+     "row": 5.5,
+     "col": 20,
+     "size": "body",
+     "segs": [
+      {
+       "t": "You ask an agent for one change.",
+       "at": 0
+      }
+     ]
+    },
+    {
+     "row": 7,
+     "col": 20,
+     "size": "body",
+     "segs": [
+      {
+       "t": "It also changes something you didn't ask about.",
+       "at": 2.25
+      }
+     ]
+    },
+    {
+     "row": 8.5,
+     "col": 20,
+     "size": "body",
+     "segs": [
+      {
+       "t": "Its tests still pass.",
+       "at": 4.75
+      }
+     ]
+    }
+   ],
+   "stillCaption": "You ask an agent for one change. It also changes something you didn't ask about, and its own tests still pass."
+  },
+  {
+   "id": "interview",
+   "label": "The interview",
+   "kind": "interview",
+   "hold": 12.5,
+   "lines": [
+    {
+     "row": 4.5,
+     "at": 0,
+     "segs": [
+      {
+       "t": "Agent:",
+       "k": "muted",
+       "bold": true
+      },
+      {
+       "t": " Say "
+      },
+      {
+       "t": "an email is already on the waitlist",
+       "k": "given",
+       "id": "p1"
+      },
+      {
+       "t": ","
+      }
+     ],
+     "col": 12
+    },
+    {
+     "row": 5.5,
+     "at": 3,
+     "segs": [
+      {
+       "t": "and "
+      },
+      {
+       "t": "someone signs up with that email",
+       "k": "when",
+       "id": "p2"
+      },
+      {
+       "t": ". What should happen?"
+      }
+     ],
+     "col": 12
+    },
+    {
+     "row": 8.5,
+     "at": 6.5,
+     "segs": [
+      {
+       "t": "You:",
+       "k": "muted",
+       "bold": true
+      },
+      {
+       "t": " So "
+      },
+      {
+       "t": "they are told they are already on the list",
+       "k": "then",
+       "id": "p3"
+      },
+      {
+       "t": ","
+      }
+     ],
+     "col": 12
+    },
+    {
+     "row": 9.5,
+     "at": 9.5,
+     "segs": [
+      {
+       "t": "and "
+      },
+      {
+       "t": "the waitlist holds that email once",
+       "k": "then",
+       "id": "p4"
+      },
+      {
+       "t": "."
+      }
+     ],
+     "col": 12
+    }
+   ],
+   "stillCaption": "An agent interviews you in plain words. Your two answers become the promise: what should happen when someone signs up twice."
+  },
+  {
+   "id": "feature",
+   "label": "The feature file",
+   "kind": "scenario",
+   "hold": 8,
+   "title": "Scenario: Signing up twice",
+   "steps": [
+    {
+     "kw": "Given",
+     "k": "given",
+     "id": "p1",
+     "text": "an email is already on the waitlist"
+    },
+    {
+     "kw": "When",
+     "k": "when",
+     "id": "p2",
+     "text": "someone signs up with that email"
+    },
+    {
+     "kw": "Then",
+     "k": "then",
+     "id": "p3",
+     "text": "they are told they are already on the list"
+    },
+    {
+     "kw": "And",
+     "k": "then",
+     "id": "p4",
+     "text": "the waitlist holds that email once"
+    }
+   ],
+   "caption": "What you said, arranged as a test. You read this.\nYou never have to read the code.",
+   "stillCaption": "What you said, arranged as a test. Each coloured phrase came from the interview, word for word. You read this; you never have to read the code."
+  },
+  {
+   "id": "binding",
+   "label": "The binding",
+   "kind": "binding",
+   "hold": 9,
+   "code": [
+  "reg.define(/^an email is already on the waitlist$/,\n  (w) => w.waitlist.signUp(w.email));",
+  "reg.define(/^someone signs up with that email$/,\n  (w) => (w.reply = w.waitlist.signUp(w.email)));",
+  "reg.define(/^they are told they are already on the list$/,\n  (w) => assert.strictEqual(w.reply, 'You are already on the list.'));",
+  "reg.define(/^the waitlist holds that email once$/,\n  (w) => assert.strictEqual(w.waitlist.count(w.email), 1));"
+ ],
+   "caption": "An agent binds each line to real code. Every line is checked.",
+   "stillCaption": "An agent binds each scenario line to real code. Every line is checked each time the tests run."
+  },
+  {
+   "id": "change",
+   "label": "The change request",
+   "kind": "lanes",
+   "hold": 42.5,
+   "lanes": [
+    {
+     "title": "Just asking an agent",
+     "at": 8.5,
+     "items": [
+      {
+       "row": 0,
+       "at": 9,
+       "segs": [
+        {
+         "t": "The old tests now fail."
+        }
+       ]
+      },
+      {
+       "row": 2.4,
+       "at": 10.5,
+       "segs": [
+        {
+         "t": "The agent wrote those tests, so"
+        }
+       ]
+      },
+      {
+       "row": 3.4,
+       "at": 10.5,
+       "segs": [
+        {
+         "t": "to it they are just out of date."
+        }
+       ]
+      },
+      {
+       "row": 4.6,
+       "at": 14,
+       "segs": [
+        {
+         "t": "It updates them to match its"
+        }
+       ]
+      },
+      {
+       "row": 5.6,
+       "at": 14,
+       "segs": [
+        {
+         "t": "new code."
+        }
+       ]
+      },
+      {
+       "row": 7,
+       "at": 17.5,
+       "segs": [
+        {
+         "t": "All tests pass.",
+         "k": "pass",
+         "bold": true
+        }
+       ]
+      },
+      {
+       "row": 10.4,
+       "at": 19.5,
+       "segs": [
+        {
+         "t": "Nobody notices the email is on"
+        }
+       ]
+      },
+      {
+       "row": 11.4,
+       "at": 19.5,
+       "segs": [
+        {
+         "t": "the list twice."
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "aBDD",
+     "at": 21.5,
+     "items": [
+      {
+       "row": 0,
+       "at": 22,
+       "segs": [
+        {
+         "t": "The scenario holds what you asked"
+        }
+       ]
+      },
+      {
+       "row": 1,
+       "at": 22,
+       "segs": [
+        {
+         "t": "for, in your words."
+        }
+       ]
+      },
+      {
+       "row": 2.4,
+       "at": 25.5,
+       "segs": [
+        {
+         "t": "The agent may not change it, so the"
+        }
+       ]
+      },
+      {
+       "row": 3.4,
+       "at": 25.5,
+       "segs": [
+        {
+         "t": "new code has to pass it too."
+        }
+       ]
+      },
+      {
+       "row": 7,
+       "at": 29,
+       "segs": [
+        {
+         "t": "Failed:",
+         "k": "fail",
+         "bold": true
+        },
+        {
+         "t": " Signing up twice"
+        }
+       ]
+      },
+      {
+       "row": 8,
+       "at": 29,
+       "segs": [
+        {
+         "t": "And",
+         "k": "then",
+         "bold": true
+        },
+        {
+         "t": " the waitlist holds",
+         "k": "then"
+        }
+       ]
+      },
+      {
+       "row": 9,
+       "at": 29,
+       "segs": [
+        {
+         "t": "    that email once",
+         "k": "then"
+        }
+       ]
+      },
+      {
+       "row": 10.4,
+       "at": 31,
+       "segs": [
+        {
+         "t": "The agent repairs the code."
+        }
+       ]
+      },
+      {
+       "row": 11.4,
+       "at": 33,
+       "segs": [
+        {
+         "t": "Passed:",
+         "k": "pass",
+         "bold": true
+        },
+        {
+         "t": " Signing up twice"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "closing": {
+    "at": 35,
+    "segs": [
+     {
+      "t": "Same agent, same slip. Only one was caught.",
+      "bold": true
+     }
+    ]
+   },
+   "stillCaption": "Same request, same slip. On the left the agent owns the tests, so a failing test is just a test to update. On the right the scenario keeps what you asked for, and the new code has to pass it too.",
+   "beat": {
+    "lines": [
+     {
+      "at": 0,
+      "segs": [
+       {
+        "t": "You ask for one change: add referral codes."
+       }
+      ]
+     },
+     {
+      "at": 2.5,
+      "segs": [
+       {
+        "t": "The agent adds them. It also rewrites sign-up, which nobody asked for."
+       }
+      ]
+     },
+     {
+      "at": 6,
+      "segs": [
+       {
+        "t": "Now the same email can be added twice.",
+        "bold": true
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

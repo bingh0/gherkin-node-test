@@ -18,7 +18,7 @@ declare namespace gnt {
  * @param {any} testFn a `test` function with `.skip` and `.todo` methods
  * @returns {{ runFeature: (parsed: ParsedFeature, registry: StepRegistry<any>) => void,
  *             runFeatureFile: (file: string, registry: StepRegistry<any>) => void,
- *             runFeatures: (dir: string, definers: Record<string, Definer<any>>, opts?: { wip?: Iterable<WipEntry>, manifest?: string, only?: readonly string[] }) => void }}
+ *             runFeatures: (dir: string, definers: Record<string, Definer<any>>, opts?: { wip?: Iterable<WipEntry>, manifest?: string, only?: readonly string[], needs?: readonly NeedDeclaration[], everyNeedMet?: true }) => void }}
  */
 export function bindRunner(testFn: any): {
     runFeature: (parsed: ParsedFeature, registry: StepRegistry<any>) => void;
@@ -27,6 +27,8 @@ export function bindRunner(testFn: any): {
         wip?: Iterable<WipEntry>;
         manifest?: string;
         only?: readonly string[];
+        needs?: readonly NeedDeclaration[];
+        everyNeedMet?: true;
     }) => void;
 };
 export type Step = {
@@ -61,7 +63,13 @@ export type ParsedFeature = {
     scenarios: Scenario[];
     outlines: OutlineMeta[];
     narrative: NarrativeLine[];
+    /** Every tag word of the file with the line it stands on, in file order. */
+    tagLines?: TagLine[];
     file: string;
+};
+export type TagLine = {
+    tag: string;
+    line: number;
 };
 export type StepFn<W = Record<string, any>, A extends (string | DataTable)[] = (string | DataTable)[]> = (world: W & {
     defer(fn: (world: W) => (void | Promise<void>)): void;
@@ -107,15 +115,34 @@ export type Registry<W = Record<string, any>> = StepRegistry<W>;
  */
 export class GherkinSyntaxError extends Error {
     line: number;
-    rule: "dialect" | "no-scenarios";
+    rule: "dialect" | "no-scenarios" | "invisible-character" | "near-miss-need-tag";
+    /** Only for the rule `near-miss-need-tag`: the tag, or the word of the tag line, that is nearly a need tag. */
+    near?: {
+        tag?: string;
+        word?: string;
+    };
+    /** Only for the rule `invisible-character`: the 1-based column, counted in Unicode code points. */
+    column?: number;
+    /** Only for the rule `invisible-character`: the number of the refused character. */
+    codePoint?: number;
     /**
      * @param {string} message @param {number} line
-     * @param {'dialect' | 'no-scenarios'} [rule] which lint rule this refusal
+     * @param {'dialect' | 'no-scenarios' | 'invisible-character' | 'near-miss-need-tag'} [rule] which lint rule this refusal
      *   surfaces as — the parser's refusals are the error tier of the lint, and
      *   lintFeature must not have to re-derive which rule fired from message
      *   text. 'dialect' unless the refusal has its own ratified rule name.
+     * @param {{ column: number, codePoint: number }} [found] for the rule
+     *   'invisible-character': where the refused character stands and its number.
+     * @param {{ tag?: string, word?: string }} [near] for the rule
+     *   'near-miss-need-tag': the tag, or the word of the tag line, that is nearly a need tag.
      */
-    constructor(message: string, line: number, rule?: 'dialect' | 'no-scenarios');
+    constructor(message: string, line: number, rule?: 'dialect' | 'no-scenarios' | 'invisible-character' | 'near-miss-need-tag', found?: {
+        column: number;
+        codePoint: number;
+    }, near?: {
+        tag?: string;
+        word?: string;
+    });
 }
 /**
  * A step's data table, API-compatible with cucumber-js's DataTable so step code
@@ -145,7 +172,7 @@ export class DataTable {
 export function parseFeature(text: string, filename?: string): ParsedFeature;
 export type LintSeverity = 'error' | 'warn';
 export type LintFinding = {
-    rule: 'dialect' | 'no-scenarios' | 'no-then' | 'vague-then' | 'single-row-outline' | 'near-miss-keyword' | 'dropped-prose' | 'duplicate-title' | 'unused-column' | 'strict-tag';
+    rule: 'dialect' | 'no-scenarios' | 'invisible-character' | 'near-miss-need-tag' | 'no-then' | 'vague-then' | 'single-row-outline' | 'near-miss-keyword' | 'dropped-prose' | 'duplicate-title' | 'unused-column' | 'strict-tag';
     severity: LintSeverity;
     line: number;
     message: string;
@@ -168,6 +195,13 @@ export type LintFinding = {
  *    a human scanning green output. Surfaced by the same parser refusal as
  *    `dialect` (and so also always alone), but under its own rule name: "add a
  *    scenario or delete the file" is a different remedy than "fix this line".
+ *  - `invisible-character` (error): a character from the fixed list of refused
+ *    characters (invisible, zero-width, direction-changing, tag, space
+ *    look-alike, line separator, a control character other than the tab and
+ *    the line feed, or a format character that is not shown: 236 numbers, one
+ *    fixed list; the variation selectors are not on it) anywhere in the
+ *    file. The text is the runner's refusal without its place and name, and
+ *    `line` is the line of the character. Alone, like `dialect`.
  *  - `no-then` (warn): a scenario whose own steps never resolve to Then — it
  *    runs code but asserts nothing. And/But/* inherit the preceding primary
  *    keyword (a Background is walked first, so a scenario continuing the
@@ -287,13 +321,34 @@ export function lintStepDefinitionSource(text: string, filename?: string, config
  *   see StepFn for what `W` does and does not prove
  */
 export class StepRegistry<W = Record<string, any>> {
-    /** @type {{ re: RegExp, fn: StepFn<W> }[]} */
-    steps: {
-        re: RegExp;
-        fn: StepFn<W>;
+    /**
+     * The definitions, in the order they were made: a frozen snapshot of frozen
+     * entries. A definition enters only through `define`; pushing to it,
+     * replacing it or changing an entry throws a TypeError.
+     */
+    readonly steps: readonly {
+        readonly re: RegExp;
+        readonly fn: StepFn<W>;
     }[];
     constructor();
     /**
+     * A registry is closed by its first lookup, whoever makes it (`find`, the
+     * registration of a feature's tests, `executeSteps`): a definition made after
+     * that is refused before anything else is checked, binding nothing, as
+     * `error[late-definition]` (0.13.0, D13, D14). Define every step first.
+     *
+     * A regular-expression pattern is accepted only in the whole-sentence form: it
+     * starts with `^`, ends with `$`, keeps any `|` inside a group and has no
+     * multi-line flag, the flag `m` or an inline `(?m:...)` group. Anything else is
+     * refused here, binding nothing: `error[whole-sentence]` (0.13.0, D5); the check
+     * reads how a pattern is written, never what it means. An exact string is
+     * accepted as it is. A pattern carrying the global (g) or sticky (y) flag is
+     * refused too, after that check: `error[stateful-flag]` (0.13.0, D8). A
+     * handler whose parameters cannot be read (a bound function, a Proxy, a native
+     * function, a class) is refused after both: `error[unreadable-handler]` (0.13.0,
+     * D11); the guard reads a handler's real source, never its own `toString` (D12). A
+     * regular expression is matched through a fresh built-in copy made from the
+     * source and flags the check read.
      * @param {RegExp | string} pattern RegExp (capture groups become step args) or exact string
      * @param {StepFn<W>} fn
      * @returns {this}
@@ -301,6 +356,8 @@ export class StepRegistry<W = Record<string, any>> {
     define(pattern: RegExp | string, fn: StepFn<W>): this;
     define<A extends (string | DataTable)[]>(pattern: RegExp | string, fn: StepFn<W, A>): this;
     /**
+     * The first definition that matches, or null. The first call closes the
+     * registry to new definitions, whether or not anything matches (D14).
      * @param {string} text
      * @returns {{ fn: StepFn<W>, args: string[], re: RegExp } | null}
      */
@@ -375,7 +432,7 @@ export function runFeature<W = Record<string, any>>(parsed: ParsedFeature, regis
  *   bindRunner, defaults to the runtime's native runner
  */
 export function runFeatureFile<W = Record<string, any>>(file: string, registry: StepRegistry<W>, register?: typeof registerTest): void;
-export type ManifestStatus = 'passed' | 'failed' | 'skipped' | 'todo' | 'unbound';
+export type ManifestStatus = 'passed' | 'failed' | 'skipped' | 'todo' | 'unbound' | 'unmet';
 }
 /**
  * Register one test on the active runner. node:test takes skip/todo as
@@ -386,11 +443,11 @@ export type ManifestStatus = 'passed' | 'failed' | 'skipped' | 'todo' | 'unbound
  * instead (see runFeature), because focus behaves three different ways on the
  * three runtimes.
  * @param {string} title
- * @param {{ skip?: boolean, todo?: boolean | string }} opts
+ * @param {{ skip?: boolean | string, todo?: boolean | string }} opts
  * @param {() => (void | Promise<void>)} fn
  */
 declare function registerTest(title: string, opts: {
-    skip?: boolean;
+    skip?: boolean | string;
     todo?: boolean | string;
 }, fn: () => (void | Promise<void>)): void;
 /**
@@ -555,9 +612,13 @@ export type WipEntry = string | {
  *   annotate an entry `Definer<MyWorld>` to type its steps' world — the record
  *   stays `any` deliberately: each feature has its OWN world, and one type
  *   parameter here would collapse them all into one
- * @param {{ wip?: Iterable<WipEntry>, manifest?: string, only?: readonly string[] }} [opts] features
+ * @param {{ wip?: Iterable<WipEntry>, manifest?: string, only?: readonly string[], needs?: readonly NeedDeclaration[], everyNeedMet?: true }} [opts] features
  *   (or scenarios) still bootstrapping (TODO allowed); run-manifest output
- *   path; the feature basenames this call runs (a shard)
+ *   path; the feature basenames this call runs (a shard); `needs`: the host
+ *   needs this folder's `@needs:<name>` tags name, each made by {@link need}
+ *   (a scenario whose need this host lacks is not run and is recorded `unmet`;
+ *   0.13.0); `everyNeedMet: true`: this host is declared to have every need,
+ *   so a check that answers false is `error[host-lacks-need]` (0.13.0)
  * @param {typeof registerTest} [register] test-registration hook; supplied by
  *   bindRunner, defaults to the runtime's native runner
  */
@@ -565,7 +626,34 @@ export function runFeatures(dir: string, definers: Record<string, Definer<any>>,
     wip?: Iterable<WipEntry>;
     manifest?: string;
     only?: readonly string[];
+    /** The host needs that this folder's `@needs:<name>` tags name, each made by `need()` (0.13.0). */
+    needs?: readonly NeedDeclaration[];
+    /** Declares that this host has every need: a check that answers false is `error[host-lacks-need]` (0.13.0). */
+    everyNeedMet?: true;
 }, register?: typeof registerTest): void;
+/**
+ * A declaration of a host need, made by {@link need}. Opaque: pass it in the
+ * option `needs` of `runFeatures` and read nothing from it. The string-literal
+ * brand lets two copies of the package accept each other's declarations; at
+ * run time the brand is the symbol `Symbol.for('gherkin-node-test.need')`.
+ */
+export type NeedDeclaration = {
+    readonly __gherkinNodeTestNeed: 'gherkin-node-test/need';
+};
+/**
+ * `need(name, explanation, check)`: one declaration of what a scenario needs of
+ * a host. A scenario carries the tag `@needs:<name>`; the project declares the
+ * need once for each feature directory and passes the declaration in `needs`.
+ * Judged where it stands: the name (lowercase letters, digits and hyphens,
+ * beginning with a letter), the explanation (a sentence of two or more words),
+ * and the check, which is run once, at once, and must answer `true` or `false`
+ * (a promise is not an answer). A fault is a refusal that names the line that
+ * calls need().
+ * @param name the need's name, as the tag spells it
+ * @param explanation printed beside each scenario this host cannot run
+ * @param check answers whether this host has the need; depends on the host only
+ */
+export function need(name: string, explanation: string, check: () => boolean): NeedDeclaration;
 
 }
 export = gnt;

@@ -1,0 +1,273 @@
+{"run-manifest":1}
+{"file":"failures-outside-a-step.feature","title":"A failure that lands outside every scenario withholds the manifest","status":"passed"}
+{"file":"failures-outside-a-step.feature","title":"A failure that lands while a scenario is still running withholds the manifest","status":"passed"}
+{"file":"failures-outside-a-step.feature","title":"A pending-timers line names every scenario that was running when its timers were set","status":"passed"}
+{"file":"failures-outside-a-step.feature","title":"A test file that ends with a timer still pending does not wait for it and names the scenario running when it was set","status":"passed"}
+{"file":"failures-outside-a-step.feature","title":"A timer set by leftover work of an earlier scenario is named by the scenario that was running","status":"passed"}
+{"file":"failures-outside-a-step.feature","title":"A timer still pending when a test file ends turns the run red and leaves no manifest: a timer set by a cleanup that \"the counter is saved\" deferred [2]","status":"passed"}
+{"file":"failures-outside-a-step.feature","title":"A timer still pending when a test file ends turns the run red and leaves no manifest: a timer set by a step of \"the counter is saved\" [1]","status":"passed"}
+{"file":"failures-outside-a-step.feature","title":"A timer still pending when a test file ends turns the run red and leaves no manifest: a timer set by work that \"the counter is saved\" left unawaited [3]","status":"passed"}
+{"file":"failures-outside-a-step.feature","title":"A timer that fails while a later scenario runs turns the run red on Deno as on the other runtimes","status":"passed"}
+{"file":"failures-outside-a-step.feature","title":"A worker the author listens to without marking the failure as handled is red on Deno and green on Node","status":"passed"}
+{"file":"failures-outside-a-step.feature","title":"On Bun a step that starts a browser-kind worker turns the run red and leaves no manifest, when the worker's code fails [1]","status":"passed"}
+{"file":"failures-outside-a-step.feature","title":"On Bun a step that starts a browser-kind worker turns the run red and leaves no manifest, when the worker's code finishes without error [2]","status":"passed"}
+{"file":"failures-outside-a-step.feature","title":"On Deno a failing browser-kind worker that nobody listens to turns the run red","status":"passed"}
+{"file":"failures-outside-a-step.feature","title":"On Deno a step that starts a Node-kind worker turns the run red and leaves no manifest, when the worker's code fails [1]","status":"passed"}
+{"file":"failures-outside-a-step.feature","title":"On Deno a step that starts a Node-kind worker turns the run red and leaves no manifest, when the worker's code finishes without error [2]","status":"passed"}
+{"file":"failures-outside-a-step.feature","title":"On vitest a scenario that needed a retry leaves no manifest","status":"passed"}
+{"file":"failures-outside-a-step.feature","title":"On vitest a suite with retries on that never needed one gets its manifest","status":"passed"}
+{"file":"failures-outside-a-step.feature","title":"Steps that return or await all their work get one verdict on every runtime","status":"passed"}
+{"file":"feature-names.feature","title":"Feature files with names of their own give every scenario its own test name","status":"passed"}
+{"file":"feature-names.feature","title":"Two feature files in one folder declaring the same feature name turn the run red","status":"passed"}
+{"file":"feature-names.feature","title":"Two scenarios that would share one test name are refused","status":"passed"}
+{"file":"frozen-definitions.feature","title":"A late definition whose place the runner cannot find is refused with a message that says so and names no place","status":"passed"}
+{"file":"frozen-definitions.feature","title":"A step defined after a bare lookup, with no run, is refused, naming the late definition's place","status":"passed"}
+{"file":"frozen-definitions.feature","title":"A step defined by a hand-built tool between two of its runs is refused, naming the late definition's place","status":"passed"}
+{"file":"frozen-definitions.feature","title":"A step defined by a step's own code during a run is refused, naming the late definition's place","status":"passed"}
+{"file":"frozen-definitions.feature","title":"Every sentence runs step code that was part of the check","status":"passed"}
+{"file":"host-needs.feature","title":"A declared need that no scenario's tag names turns the run red and names the declaration's place","status":"passed"}
+{"file":"host-needs.feature","title":"A need declared with no explanation is refused, naming the declaration's place [1]","status":"passed"}
+{"file":"host-needs.feature","title":"A need declared with the one-word explanation \"sandbox\" is refused, naming the declaration's place [2]","status":"passed"}
+{"file":"host-needs.feature","title":"A need tag and its declaration decide which scenarios this host cannot run","status":"passed"}
+{"file":"host-needs.feature","title":"A need tag is written as the fixed opening and the need's name","status":"passed"}
+{"file":"host-needs.feature","title":"A need tag naming a need the project has not declared turns the run red and names the tag's place","status":"passed"}
+{"file":"host-needs.feature","title":"A need tag on a feature reaches every scenario in the file","status":"passed"}
+{"file":"host-needs.feature","title":"A need tag on a scenario outline reaches every row","status":"passed"}
+{"file":"host-needs.feature","title":"A need turns the run red when the check for \"sandbox\" answers \"maybe\" instead of yes or no, and the run names \"needs.js\", line 8 [2]","status":"passed"}
+{"file":"host-needs.feature","title":"A need turns the run red when the check for \"sandbox\" raises an error, and the run names \"needs.js\", line 8 [1]","status":"passed"}
+{"file":"host-needs.feature","title":"A need turns the run red when the project declares \"sandbox\" a second time, at line 14 of \"needs.js\", and the run names \"needs.js\", line 8, and \"needs.js\", line 14 [3]","status":"passed"}
+{"file":"host-needs.feature","title":"A run that is not a full run is never red for a declared need its own scenarios do not use: a run of the test file \"counter.test.js\" alone [1]","status":"passed"}
+{"file":"host-needs.feature","title":"A run that is not a full run is never red for a declared need its own scenarios do not use: a run with a name filter that matches only \"the counter is saved\" [2]","status":"passed"}
+{"file":"host-needs.feature","title":"A scenario naming several needs is not run when the host lacks any, and every lacking need is named","status":"passed"}
+{"file":"host-needs.feature","title":"A sentence with no step code in a scenario this host cannot run turns the run red","status":"passed"}
+{"file":"host-needs.feature","title":"A tag that is nearly a need tag is refused: @Needs:sandbox [2]","status":"passed"}
+{"file":"host-needs.feature","title":"A tag that is nearly a need tag is refused: @need:sandbox [1]","status":"passed"}
+{"file":"host-needs.feature","title":"A tag that is nearly a need tag is refused: @needs [6]","status":"passed"}
+{"file":"host-needs.feature","title":"A tag that is nearly a need tag is refused: @needs: [4]","status":"passed"}
+{"file":"host-needs.feature","title":"A tag that is nearly a need tag is refused: @needs:Sandbox [3]","status":"passed"}
+{"file":"host-needs.feature","title":"A tag that is nearly a need tag is refused: @needs=sandbox [5]","status":"passed"}
+{"file":"host-needs.feature","title":"A word on a tag line that is nearly a need tag is refused: @needs-sandbox [3]","status":"passed"}
+{"file":"host-needs.feature","title":"A word on a tag line that is nearly a need tag is refused: @needs:sandbox windows [1]","status":"passed"}
+{"file":"host-needs.feature","title":"A word on a tag line that is nearly a need tag is refused: @requires:sandbox [4]","status":"passed"}
+{"file":"host-needs.feature","title":"A word on a tag line that is nearly a need tag is refused: @smoke needs:sandbox [2]","status":"passed"}
+{"file":"host-needs.feature","title":"An ordinary tag that begins like a need tag is left alone in a project that declares no need","status":"passed"}
+{"file":"host-needs.feature","title":"On vitest a declared need is judged used for the directory as a whole","status":"passed"}
+{"file":"host-needs.feature","title":"On vitest a used need is judged declared for the directory as a whole","status":"passed"}
+{"file":"host-needs.feature","title":"Step code used only by a scenario this host cannot run counts as used","status":"passed"}
+{"file":"host-needs.feature","title":"The Rust runner applies the host-need rules as the JavaScript runner does: a check that raises an error [5]","status":"unbound"}
+{"file":"host-needs.feature","title":"The Rust runner applies the host-need rules as the JavaScript runner does: a need with no explanation [3]","status":"unbound"}
+{"file":"host-needs.feature","title":"The Rust runner applies the host-need rules as the JavaScript runner does: an undeclared need [1]","status":"unbound"}
+{"file":"host-needs.feature","title":"The Rust runner applies the host-need rules as the JavaScript runner does: an unused need [2]","status":"unbound"}
+{"file":"host-needs.feature","title":"The Rust runner applies the host-need rules as the JavaScript runner does: missing step code [6]","status":"unbound"}
+{"file":"host-needs.feature","title":"The Rust runner applies the host-need rules as the JavaScript runner does: no scenario this host can run [4]","status":"unbound"}
+{"file":"host-needs.feature","title":"The Rust runner gives a need tag the same meaning as the JavaScript runner","status":"unbound"}
+{"file":"host-needs.feature","title":"The need's explanation is printed beside each scenario this host cannot run","status":"passed"}
+{"file":"host-skips-in-the-verdict.feature","title":"A host said to have everything is red when a need's check says it lacks one, and the run names that need's declaration","status":"passed"}
+{"file":"host-skips-in-the-verdict.feature","title":"A host said to have everything runs every scenario when every need's check agrees","status":"passed"}
+{"file":"host-skips-in-the-verdict.feature","title":"A name filter that reaches only scenarios this host cannot run is red","status":"passed"}
+{"file":"host-skips-in-the-verdict.feature","title":"A need tag beside @skip on a host that lacks the need records a host skip [1]","status":"passed"}
+{"file":"host-skips-in-the-verdict.feature","title":"A need tag beside @todo on a host that lacks the need records a host skip [2]","status":"passed"}
+{"file":"host-skips-in-the-verdict.feature","title":"A project with no need tag is refused what 0.13.0 refuses, as any project is","status":"passed"}
+{"file":"host-skips-in-the-verdict.feature","title":"A project with no need tag never sees the status for a scenario a host could not run","status":"passed"}
+{"file":"host-skips-in-the-verdict.feature","title":"A project with no need tag sees no message about needs","status":"passed"}
+{"file":"host-skips-in-the-verdict.feature","title":"A run in which this host can run no scenario is red","status":"passed"}
+{"file":"host-skips-in-the-verdict.feature","title":"A run made red by a scenario the test file itself skips writes no manifest and leaves the older one as it is","status":"passed"}
+{"file":"host-skips-in-the-verdict.feature","title":"A run that ran something and passed is green and still names what this host could not run","status":"passed"}
+{"file":"host-skips-in-the-verdict.feature","title":"A scenario the test file itself skips, with no need tag, turns the run red","status":"passed"}
+{"file":"host-skips-in-the-verdict.feature","title":"On a host that has the need, @skip beside a need tag acts as it does today [1]","status":"passed"}
+{"file":"host-skips-in-the-verdict.feature","title":"On a host that has the need, @todo beside a need tag acts as it does today [2]","status":"passed"}
+{"file":"host-skips-in-the-verdict.feature","title":"On vitest a host said to have everything is judged for the directory as a whole","status":"passed"}
+{"file":"host-skips-in-the-verdict.feature","title":"The manifest records a scenario this host could not run under a status of its own","status":"passed"}
+{"file":"host-skips-in-the-verdict.feature","title":"The runner's own checks of a test file that skips a scenario itself still run","status":"passed"}
+{"file":"host-skips-in-the-verdict.feature","title":"Two hosts that differ in what they have write manifests that differ in those rows only","status":"passed"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a feature file holding a character that begins a terminal control code [11]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a feature file holding a character that reverses the order of its text [12]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a feature file holding an invisible character [6]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a file under a pending file's name that does not carry the runner's mark [23]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a full run that ends with no manifest in place where one was asked for [22]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a handler whose parameters cannot be read [4]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a host said to have every need that lacks one [20]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a need declared a second time [17]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a need declared with no explanation [9]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a need tag naming a need the project has not declared [7]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a need tag on every scenario, where this host lacks the need [21]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a need whose check raises an error [10]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a pattern carrying the global flag [3]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a pattern not written in the whole-sentence form [1]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a pattern whose marker for ignoring case comes before the ^ [2]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a scenario the test file itself skips, with no need tag [8]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a step defined after the runner has looked up a sentence [5]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a step that ends the process with a success code while a scenario runs [19]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a step that leaves a timer pending when its test file ends [14]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a step that starts a worker of a kind the runtime cannot report on [15]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: a tag that is nearly a need tag [16]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: two feature files in one folder that declare the same feature name [13]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refusal added in 0.13.0 carries its short fixed name: two scenarios that would share one test name [18]","status":"unbound"}
+{"file":"how-a-refusal-arrives.feature","title":"A refused definition in a file that registered no test first makes the run red on Bun [2]","status":"passed"}
+{"file":"how-a-refusal-arrives.feature","title":"A refused definition in a file that registered no test first makes the run red on Deno [3]","status":"passed"}
+{"file":"how-a-refusal-arrives.feature","title":"A refused definition in a file that registered no test first makes the run red on Node [1]","status":"passed"}
+{"file":"how-a-refusal-arrives.feature","title":"A refused definition in a file that registered no test first makes the run red on vitest [4]","status":"passed"}
+{"file":"how-a-refusal-arrives.feature","title":"A refused definition makes the run red on Bun [2]","status":"passed"}
+{"file":"how-a-refusal-arrives.feature","title":"A refused definition makes the run red on Deno [3]","status":"passed"}
+{"file":"how-a-refusal-arrives.feature","title":"A refused definition makes the run red on Node [1]","status":"passed"}
+{"file":"how-a-refusal-arrives.feature","title":"A refused definition makes the run red on vitest [4]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A byte-order mark as the very first character is skipped by both runners","status":"passed"}
+{"file":"invisible-characters.feature","title":"A character that looks like a Latin letter and belongs to another alphabet is not refused","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding `U+0085` is refused [4]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding `U+2028` is refused [1]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding `U+2029` is refused [2]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding `U+FEFF` away from the start is refused [5]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding a carriage return not followed by a line feed is refused [3]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding a character that isolates a run of text for its direction, `U+2066`, in a comment line is refused [3]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding a character that reverses the order in which text is shown, `U+202E`, in a step is refused [1]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding a mark that sets the direction of the text beside it, `U+200F`, in a scenario title is refused [2]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding a narrow non-breaking space, `U+202F`, in a table cell is refused [9]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding a non-breaking space, `U+00A0`, in a step is refused [8]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding a soft hyphen, `U+00AD`, in a step is refused [6]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding a word joiner, `U+2060`, in a tag line is refused [7]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding a zero-width joiner, `U+200D`, in a table cell is refused [5]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding a zero-width space, `U+200B`, in a scenario title is refused [4]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding an ideographic space, `U+3000`, in a scenario title is refused [10]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding the control character `U+001B` in a scenario title is refused [1]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding the control character `U+001B` in a step is refused [3]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding the control character `U+009B` in a comment line is refused [4]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A feature file holding the control character `U+009B` in a scenario title is refused [2]","status":"passed"}
+{"file":"invisible-characters.feature","title":"A file with none of the refused characters reads the same in both runners","status":"passed"}
+{"file":"invisible-characters.feature","title":"An invisible character is refused wherever it stands: `U+0085` as the last character of the file [9]","status":"passed"}
+{"file":"invisible-characters.feature","title":"An invisible character is refused wherever it stands: `U+0085` in a comment line [6]","status":"passed"}
+{"file":"invisible-characters.feature","title":"An invisible character is refused wherever it stands: `U+0085` in a table cell [3]","status":"passed"}
+{"file":"invisible-characters.feature","title":"An invisible character is refused wherever it stands: `U+2028` in a comment line [4]","status":"passed"}
+{"file":"invisible-characters.feature","title":"An invisible character is refused wherever it stands: `U+2028` in a scenario title [1]","status":"passed"}
+{"file":"invisible-characters.feature","title":"An invisible character is refused wherever it stands: `U+2029` as the last character of the file [7]","status":"passed"}
+{"file":"invisible-characters.feature","title":"An invisible character is refused wherever it stands: `U+2029` in a tag line [2]","status":"passed"}
+{"file":"invisible-characters.feature","title":"An invisible character is refused wherever it stands: `U+FEFF` as a second byte-order mark after the first [10]","status":"passed"}
+{"file":"invisible-characters.feature","title":"An invisible character is refused wherever it stands: a carriage return not followed by a line feed as the last character of the file [8]","status":"passed"}
+{"file":"invisible-characters.feature","title":"An invisible character is refused wherever it stands: a carriage return not followed by a line feed in a comment line [5]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"A file under the temporary manifest's name that is not the runner's is never touched","status":"passed"}
+{"file":"manifest-integrity.feature","title":"A full run that ends with no manifest of its own in place is red when the project asked for one: the JavaScript runner [1]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"A full run that ends with no manifest of its own in place is red when the project asked for one: the Rust runner [2]","status":"unbound"}
+{"file":"manifest-integrity.feature","title":"A later run clears only temporary files of its own","status":"passed"}
+{"file":"manifest-integrity.feature","title":"A later run replaces the temporary manifest an earlier run left","status":"passed"}
+{"file":"manifest-integrity.feature","title":"A run that finished with every scenario passed leaves nothing in the project but its manifest [1]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"A run that finished with one scenario failed leaves nothing in the project but its manifest [2]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"A run that is not a full run places no manifest and stays green","status":"passed"}
+{"file":"manifest-integrity.feature","title":"A temporary manifest stays as a record after the check refused to place the manifest, until the next run replaces it [1]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"A temporary manifest stays as a record after the process was killed before the check ran, until the next run replaces it [2]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"After a killed run of the Rust runner, a later run that ends early names only its own scenarios","status":"unbound"}
+{"file":"manifest-integrity.feature","title":"An older manifest survives a run in which a feature file holds a character that begins a terminal control code [6]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"An older manifest survives a run in which a feature file holds an invisible character, the line separator `U+2028` [5]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"An older manifest survives a run in which a handler of the step code, in the JavaScript runner, has parameters that cannot be read [3]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"An older manifest survives a run in which a need is declared with no explanation [9]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"An older manifest survives a run in which a need tag names a need the project has not declared [8]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"An older manifest survives a run in which a pattern of the step code is not written in the whole-sentence form [1]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"An older manifest survives a run in which a pattern of the step code, in the JavaScript runner, carries the global flag [2]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"An older manifest survives a run in which a step, in the JavaScript runner, is defined after the runner has looked up a sentence [4]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"An older manifest survives a run in which a step, in the JavaScript runner, leaves a timer pending when its test file ends [13]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"An older manifest survives a run in which a step, in the JavaScript runner, starts a worker of a kind the runtime cannot report on [14]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"An older manifest survives a run in which something ends the process with a success code while \"the counter is saved\" is running [12]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"An older manifest survives a run in which the check of a declared need raises an error [10]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"An older manifest survives a run in which the process is killed while \"the counter is saved\" is running [15]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"An older manifest survives a run in which the test file itself, in the JavaScript runner, skips a scenario that carries no need tag [11]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"An older manifest survives a run in which two feature files in one folder declare the same feature name [7]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"Before the check has run, the manifest of a Bun run is not in its real place","status":"passed"}
+{"file":"manifest-integrity.feature","title":"On Bun a disagreement in a run of several feature folders puts no manifest of that run in place [2]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"On Bun a disagreement in a run of several test files puts no manifest of that run in place [1]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"On Bun a full run started without the check is red when the project asked for a manifest","status":"passed"}
+{"file":"manifest-integrity.feature","title":"On Bun a project that asked for no manifest runs without the check as before","status":"passed"}
+{"file":"manifest-integrity.feature","title":"On Bun the check leaves the report file the project's own configuration names","status":"passed"}
+{"file":"manifest-integrity.feature","title":"On Bun the check moves a manifest that records a failure into place when Bun agrees with it","status":"passed"}
+{"file":"manifest-integrity.feature","title":"On Bun the check moves the manifest into place when everything agrees","status":"passed"}
+{"file":"manifest-integrity.feature","title":"On Bun the check puts no manifest in place when the manifest disagrees with Bun's own report file [2]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"On Bun the check puts no manifest in place when the manifest disagrees with how the Bun process ended [1]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"On Bun the check reads the report file the project's own configuration names, where it is","status":"passed"}
+{"file":"manifest-integrity.feature","title":"On Bun the check refuses when it cannot show that what it reads belongs to the run it started: another run's manifest [4]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"On Bun the check refuses when it cannot show that what it reads belongs to the run it started: no report was written [2]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"On Bun the check refuses when it cannot show that what it reads belongs to the run it started: the report did not change [1]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"On Bun the check refuses when it cannot show that what it reads belongs to the run it started: the scenarios do not match [3]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"On Bun the check removes its own report file once it has read it","status":"passed"}
+{"file":"manifest-integrity.feature","title":"On Bun the check's own report file is kept outside the project's folders while the check runs","status":"passed"}
+{"file":"manifest-integrity.feature","title":"The temporary manifest of one manifest has the same name on every run","status":"passed"}
+{"file":"manifest-integrity.feature","title":"The temporary manifests of two manifests have different names","status":"passed"}
+{"file":"more-refused-characters.feature","title":"A feature file holding a blank that is shown as an empty space, `U+2800`, in a table cell is refused like any other refused character [3]","status":"passed"}
+{"file":"more-refused-characters.feature","title":"A feature file holding a control character that erases what a terminal shows, `U+0008`, in a step is refused like any other refused character [4]","status":"passed"}
+{"file":"more-refused-characters.feature","title":"A feature file holding a control character that opens a terminal command, `U+009D`, in a comment line is refused like any other refused character [5]","status":"passed"}
+{"file":"more-refused-characters.feature","title":"A feature file holding a deprecated format character, `U+206A`, in a tag line is refused like any other refused character [7]","status":"passed"}
+{"file":"more-refused-characters.feature","title":"A feature file holding a filler that is shown as an empty space, `U+3164`, in a scenario title is refused like any other refused character [2]","status":"passed"}
+{"file":"more-refused-characters.feature","title":"A feature file holding a tag character, which is not shown, `U+E0041`, in a step is refused like any other refused character [1]","status":"passed"}
+{"file":"more-refused-characters.feature","title":"A feature file holding a variation selector of a script that is not shown, `U+180B`, in a scenario title is refused like any other refused character [6]","status":"passed"}
+{"file":"more-refused-characters.feature","title":"A feature file holding an annotation character, `U+FFF9`, in a step is refused like any other refused character [8]","status":"passed"}
+{"file":"more-refused-characters.feature","title":"A feature file whose bytes are not valid UTF-8 is refused by both runners","status":"passed"}
+{"file":"more-refused-characters.feature","title":"A variation selector that an emoji needs is not refused","status":"passed"}
+{"file":"name-filters.feature","title":"A name filter that reaches only a scenario with no step code gives the true reason","status":"passed"}
+{"file":"name-filters.feature","title":"A name filter that reaches only scenarios held in the debt register says so","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On Bun a pending timer the runtime was told not to wait for turns the run red and leaves no manifest [3]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On Bun a timer the runtime drops at the end of the test file is reported as one whose failures cannot be seen [2]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On Bun the time limit of a child process that is still pending when the test file ends does not turn the run red [11]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On Bun the time limit of a socket that is still pending when the test file ends does not turn the run red [7]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On Bun the time limit of an abort signal that is still pending when the test file ends does not turn the run red [3]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On Deno a pending timer made through a copy of the timer function taken before the runner loaded turns the run red [2]","status":"unbound"}
+{"file":"pending-timers-that-count.feature","title":"On Deno a pending timer the runtime was told not to wait for turns the run red and leaves no manifest [2]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On Deno a timer the runtime drops at the end of the test file is reported as one whose failures cannot be seen [1]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On Deno the time limit of a child process that is still pending when the test file ends does not turn the run red [10]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On Deno the time limit of a socket that is still pending when the test file ends does not turn the run red [6]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On Deno the time limit of an abort signal that is still pending when the test file ends does not turn the run red [2]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On Node a pending timer made through a copy of the timer function taken before the runner loaded turns the run red [1]","status":"unbound"}
+{"file":"pending-timers-that-count.feature","title":"On Node a pending timer the runtime was told not to wait for turns the run red and leaves no manifest [1]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On Node a timer that Node waits for is red and is reported as work the run left behind","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On Node the time limit of a child process that is still pending when the test file ends does not turn the run red [9]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On Node the time limit of a socket that is still pending when the test file ends does not turn the run red [5]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On Node the time limit of an abort signal that is still pending when the test file ends does not turn the run red [1]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On Node told to end at once a timer the runtime drops at the end of the test file is reported as one whose failures cannot be seen [4]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On vitest a pending timer made through a copy of the timer function taken before the runner loaded turns the run red [3]","status":"unbound"}
+{"file":"pending-timers-that-count.feature","title":"On vitest a pending timer the runtime was told not to wait for turns the run red and leaves no manifest [4]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On vitest a timer the runtime drops at the end of the test file is reported as one whose failures cannot be seen [3]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On vitest the time limit of a child process that is still pending when the test file ends does not turn the run red [12]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On vitest the time limit of a socket that is still pending when the test file ends does not turn the run red [8]","status":"passed"}
+{"file":"pending-timers-that-count.feature","title":"On vitest the time limit of an abort signal that is still pending when the test file ends does not turn the run red [4]","status":"passed"}
+{"file":"rulings-of-2026-12-03.feature","title":"A run in which every scenario is unmet places no manifest","status":"passed"}
+{"file":"rulings-of-2026-12-03.feature","title":"A run of one test file is not judged for a scenario the test file itself skips","status":"passed"}
+{"file":"rulings-of-2026-12-03.feature","title":"A scenario the test file itself skips turns the run red when no manifest was asked for","status":"passed"}
+{"file":"rulings-of-2026-12-03.feature","title":"A test file that skips every scenario and the runner's own checks is red on Bun [2]","status":"passed"}
+{"file":"rulings-of-2026-12-03.feature","title":"A test file that skips every scenario and the runner's own checks is red on Node [1]","status":"passed"}
+{"file":"rulings-of-2026-12-03.feature","title":"A test file that skips every scenario and the runner's own checks is red on vitest [3]","status":"passed"}
+{"file":"rulings-of-2026-12-03.feature","title":"On Bun a bound runner's full run places its manifest only through the check","status":"passed"}
+{"file":"rulings-of-2026-12-03.feature","title":"On vitest a failure that lands after the last test file ended withholds the manifest","status":"passed"}
+{"file":"runs-that-end-early.feature","title":"A Rust run whose supervised copy cannot start is red and says why","status":"unbound"}
+{"file":"runs-that-end-early.feature","title":"A clean run that the user's own end hook ends with success stays green","status":"passed"}
+{"file":"runs-that-end-early.feature","title":"A process that ends with failure code 3 keeps that code","status":"passed"}
+{"file":"runs-that-end-early.feature","title":"A run whose scenarios all pass and that ends by itself reports success to the system","status":"passed"}
+{"file":"runs-that-end-early.feature","title":"A run with a failed scenario that ends by itself reports failure to the system","status":"passed"}
+{"file":"runs-that-end-early.feature","title":"A success exit after a scenario has failed is red in both runners","status":"passed"}
+{"file":"runs-that-end-early.feature","title":"In the JavaScript runner a success exit during a scenario is red and names that scenario","status":"passed"}
+{"file":"runs-that-end-early.feature","title":"In the Rust runner a clean run that something then ends with success stays green","status":"unbound"}
+{"file":"runs-that-end-early.feature","title":"In the Rust runner a success exit names every scenario that was running","status":"unbound"}
+{"file":"runs-that-end-early.feature","title":"The Rust runner's supervised copy stopped from outside is red: a kill from a job that timed out [2]","status":"unbound"}
+{"file":"runs-that-end-early.feature","title":"The Rust runner's supervised copy stopped from outside is red: an interrupt from the keyboard [1]","status":"unbound"}
+{"file":"runs-that-end-early.feature","title":"The Rust runner's supervised copy stopped from outside is red: the system ending it [3]","status":"unbound"}
+{"file":"step-code-the-runner-reads.feature","title":"A handler that describes itself with fewer parameters than it has is accepted by its real source","status":"passed"}
+{"file":"step-code-the-runner-reads.feature","title":"A handler that describes itself with parameters it does not have is refused by its real source","status":"passed"}
+{"file":"step-code-the-runner-reads.feature","title":"A handler that is a Proxy is refused when it is defined [2]","status":"passed"}
+{"file":"step-code-the-runner-reads.feature","title":"A handler that is a bound function is refused when it is defined [1]","status":"passed"}
+{"file":"step-code-the-runner-reads.feature","title":"A handler that is a native function is refused when it is defined [3]","status":"passed"}
+{"file":"step-code-the-runner-reads.feature","title":"A plain handler whose comment mentions native code is still checked by the guard [1]","status":"passed"}
+{"file":"step-code-the-runner-reads.feature","title":"A plain handler whose string mentions native code is still checked by the guard [2]","status":"passed"}
+{"file":"step-code-the-runner-reads.feature","title":"The refusal for a handler that gives its amount a default value offers only fixes that resolve it [2]","status":"passed"}
+{"file":"step-code-the-runner-reads.feature","title":"The refusal for a handler that takes only the world offers only fixes that resolve it [1]","status":"passed"}
+{"file":"step-lint-rest-form.feature","title":"A marker with a reason sanctions a rest form the lint sights","status":"passed"}
+{"file":"step-lint-rest-form.feature","title":"The step lint sights the rest form in a wrapper type [4]","status":"passed"}
+{"file":"step-lint-rest-form.feature","title":"The step lint sights the rest form written destructured [3]","status":"passed"}
+{"file":"step-lint-rest-form.feature","title":"The step lint sights the rest form written with type annotations [1]","status":"passed"}
+{"file":"step-lint-rest-form.feature","title":"The step lint sights the rest form written without the world parameter [2]","status":"passed"}
+{"file":"whole-sentence-patterns.feature","title":"A pattern and the same pattern plus an ending each run their own step code","status":"passed"}
+{"file":"whole-sentence-patterns.feature","title":"A pattern carrying the global flag is refused when it is defined [1]","status":"passed"}
+{"file":"whole-sentence-patterns.feature","title":"A pattern carrying the sticky flag is refused when it is defined [2]","status":"passed"}
+{"file":"whole-sentence-patterns.feature","title":"A pattern in the whole-sentence form binds only a sentence it matches from first character to last","status":"passed"}
+{"file":"whole-sentence-patterns.feature","title":"A pattern that keeps its alternation bar inside a group is accepted","status":"passed"}
+{"file":"whole-sentence-patterns.feature","title":"A pattern with a bar outside every group is refused when it is defined","status":"passed"}
+{"file":"whole-sentence-patterns.feature","title":"A pattern with no `$` at the end is refused when it is defined [2]","status":"passed"}
+{"file":"whole-sentence-patterns.feature","title":"A pattern with no `^` at the start is refused when it is defined [1]","status":"passed"}
+{"file":"whole-sentence-patterns.feature","title":"A pattern with the multi-line flag is refused when it is defined [3]","status":"passed"}
+{"file":"whole-sentence-patterns.feature","title":"An exact string binds only the identical sentence","status":"passed"}
+{"file":"whole-sentence-patterns.feature","title":"In the JavaScript runner a whole-sentence pattern that ignores case binds a sentence differing only in capitals","status":"passed"}
+{"file":"whole-sentence-patterns.feature","title":"In the Rust runner a case marker written after the ^ binds a sentence differing only in capitals","status":"unbound"}
+{"file":"whole-sentence-patterns.feature","title":"In the Rust runner a case marker written before the ^ is refused","status":"unbound"}
