@@ -72,7 +72,7 @@ function run(p, stand) {
 }
 
 /** What is in the project's folder, sorted. @param {string} dir */
-const listing = (dir) => fs.readdirSync(dir).sort().filter((n) => n !== 'tries.log');
+const listing = (dir) => fs.readdirSync(dir).sort().filter((n) => !n.startsWith('tries.log'));
 const CLEAN = ['features', 'run-manifest.ndjson', 'run.entry.js'];
 // A placing that fails at the last rename keeps the pending file as the record (D132); the transient file (`.pending.<run id>`) is gone.
 const KEPT = ['features', 'run-manifest.ndjson', 'run-manifest.ndjson.pending', 'run.entry.js'];
@@ -101,8 +101,13 @@ test('the logic of the retry (a stand-in, not Windows): on win32 a rename refuse
     assert.deepStrictEqual(listing(p.dir), KEPT);
     assert.ok(r.tries > 3, `retried: ${r.tries} tries`);
     assert.ok(r.tries <= 15, `the waits grow (10, 20, 40 ... ms): about 9 tries in 2 s, not hundreds: ${r.tries} tries`);
-    const gaps = r.stamps.slice(1).map((t, i) => t - r.stamps[i]);
-    for (let i = 1; i < gaps.length - 1; i += 1) assert.ok(gaps[i] > gaps[i - 1], `each wait is longer than the one before (the last is cut to what is left): gaps ${gaps.map(Math.round)}`);
+    // The waits as the run asked for them, not as measured: a loaded machine stretches a 10 ms wait past a 20 ms one (seen in CI).
+    const asked = fs.readFileSync(path.join(p.dir, 'tries.log.waits'), 'utf8').split('\n').filter(Boolean).map(Number);
+    assert.strictEqual(asked.length, r.tries - 1, `one wait between two tries: ${asked}`);
+    asked.forEach((ms, i) => {
+      if (i < asked.length - 1) assert.strictEqual(ms, 10 * 2 ** i, `each wait is twice the one before, from 10 ms: ${asked}`);
+      else assert.ok(ms > 0 && ms <= 10 * 2 ** i, `the last wait is cut to what is left of the bound: ${asked}`);
+    });
     const span = r.stamps[r.stamps.length - 1] - r.stamps[0];
     assert.ok(span >= RENAME_RETRY_BOUND_MS - 50, `not before about the bound: ${span} ms`);
     assert.ok(span <= RENAME_RETRY_BOUND_MS + 400, `not long after the bound (the last wait is cut): ${span} ms`);
