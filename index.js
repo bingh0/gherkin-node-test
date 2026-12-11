@@ -4662,6 +4662,45 @@ function clearLeftovers(manifestPath) {
 }
 
 /**
+ * Unit 31 (owner's ruling of 2026-12-11, D171). On Windows a rename onto a name fails with EPERM, EBUSY or
+ * EACCES while another process holds the target open or replaces it in the same instant, so a correct run
+ * could end red because another run ended at the same moment. The rename that places a file is tried again
+ * for a bounded time, with a doubling wait. DECIDED IN THE BUILD, for the owner's review: the bound is
+ * about 2 s in all and the first wait 10 ms (the convention, graceful-fs, waits up to 60 s; a runner that is
+ * ending should not hang that long). Only where the platform is win32: elsewhere these codes mean a true
+ * permission fault and a retry only delays a loud error. Any other code is thrown at once everywhere.
+ */
+const RENAME_RETRY_CODES = Object.freeze(['EPERM', 'EBUSY', 'EACCES']);
+const RENAME_RETRY_FIRST_WAIT_MS = 10;
+const RENAME_RETRY_BOUND_MS = 2000;
+
+/** A wait that blocks this thread and spins nothing: the placing runs when the process ends. @param {number} ms */
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * The one rename of a file written whole onto its final name. When the time is spent the last error is thrown.
+ * @param {string} from @param {string} to
+ */
+function renameWhole(from, to) {
+  // A monotonic clock: the wall clock can step back (a time correction) and would lengthen the wait.
+  const began = performance.now();
+  let wait = RENAME_RETRY_FIRST_WAIT_MS;
+  for (;;) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (e) {
+      const left = RENAME_RETRY_BOUND_MS - (performance.now() - began);
+      if (process.platform !== 'win32' || !RENAME_RETRY_CODES.includes(/** @type {any} */ (e)?.code) || left <= 0) throw e;
+      sleepSync(Math.min(wait, left));
+      wait *= 2;
+    }
+  }
+}
+
+/**
  * Write `text` whole under the run's transient name and rename it over
  * `target`. The transient file is removed when the write or the rename fails.
  * @param {string} target @param {string} text @param {string} transient
@@ -4676,7 +4715,7 @@ function writeWhole(target, text, transient) {
     throw e;
   }
   try {
-    fs.renameSync(transient, target);
+    renameWhole(transient, target);
   } catch (e) {
     fs.rmSync(transient, { force: true });
     throw e;
@@ -4842,7 +4881,7 @@ function bunClaimId(testFile, manifest) {
 function writeRunRecord(file, body) {
   const transient = `${file}.${crypto.randomUUID()}`;
   fs.writeFileSync(transient, JSON.stringify(body), { flag: 'wx' });
-  fs.renameSync(transient, file);
+  renameWhole(transient, file);
 }
 
 /**
@@ -6934,7 +6973,7 @@ module.exports = {
   manifestFiles: { placeManifest, writePending, placeFromPending, pendingPath, pendingText, pendingState,
     realManifestPath, PENDING_SUFFIX, PENDING_MARK },
   // Internal: the Bun check's half in the runner (unit 11), for bun-check.js and the tests. Not public API.
-  bunCheck: { BUN_RUN_ENV, BUN_CHECK_MARK, bunCheckRun, bunFailureMessage },
+  bunCheck: { BUN_RUN_ENV, BUN_CHECK_MARK, bunCheckRun, bunFailureMessage, writeRunRecord },
   // Internal: the fixed list of refused characters, for the runner's own tests and the case tables. Not public API.
   refusedCharacters: { REFUSED_CHARACTERS, findRefusedCharacter, findInvalidUtf8, decodeFeature },
   // Internal: the record of timers (unit 10), for the runner's own tests. Not public API.

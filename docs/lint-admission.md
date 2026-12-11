@@ -1263,7 +1263,8 @@ raised: at that moment no user code runs. It was first a line with new words and
    reads no feature text.
 4. **Loudness stays rare**: the manifest's path names a directory, a file the process cannot replace, or a
    folder it cannot write. No count.
-   Limit, not run (Windows): `EPERM` or `EBUSY` on a manifest another process holds open, or on the removal of the
+   Limit, not run (Windows): `EPERM` or `EBUSY` on a manifest another process holds open for longer than the
+   rename is tried again (about 2 seconds, D171), or on the removal of the
    pending file after the manifest was placed, print this line with a fix sentence ("a file in a folder that
    exists") that does not fit them (unit 20's Q6).
 

@@ -1489,3 +1489,12 @@ D170 2026-12-07 [I>V]
 # The build, unit 29, 2026-12-07: the review of step c, finding F1, second case. D134 says such a run cannot be green. Two options after a plain-words briefing (close it now on Node and Deno; declare it and close it with the port, the interviewer's recommendation). The owner had asked that 0.13 stay "lean and focused without major changes to feature files or major breakage risk"; on the two cases together: "ok on the fixes"
 # roads not taken: closed in 0.13 (a few lines of code, and a green run turned red with no census of who meets it)
 
+
+D171 2026-12-11 [I>V]
+  resp: the rename is tried again for a short bounded time, about `2 seconds` in all, with a wait that grows from about `10 milliseconds`; when the time is spent the last error is raised and the placing fails as before, loudly and with the earlier manifest whole; only on Windows, for the codes `EPERM`, `EBUSY` and `EACCES`: any other code, and any other system, is raised at once, because there the same codes mean a true permission fault; the write, the exclusive create and the removal of a pending file are not tried again; the retry does not survive a second run that begins placing within its wait, because that run clears the first run's transient file and the first run then ends red with `ENOENT`, which is not tried again (a declared limit, pinned by a test); this holds for any runner that places a file by rename, gnt and gct alike [I>V]
+  sib: none -- a correct run that is red because another run ended at the same instant is a false red on a platform the runner supports; a fault that is true must still end red, and does, after the bound
+  -> structural
+  serves: N1 N4
+  touches: D132 D134
+# The build, unit 31, 2026-12-11: the second release candidate's one red in CI (the case: on Windows a rename that places a file fails with `EPERM`, `EBUSY` or `EACCES` while another process holds the target or replaces it at the same instant), `node 24` on Windows, the test of two runs of one project at once; the same test passed on the two other Node lines and on all three in the first candidate, so it is a race, not a fault of the test. The owner ruled "retry the rename". The bound (2 seconds, first wait 10 milliseconds; the same bound in `RENAME_RETRY_BOUND_MS`) is the builder's proposal, marked for him: the convention it follows (the `graceful-fs` package, which npm uses) waits up to 60 seconds, too long for a runner that is ending
+# roads not taken: a declared limit, with the test not judged on Windows; leaving it as it is
