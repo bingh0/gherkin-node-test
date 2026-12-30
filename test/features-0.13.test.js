@@ -66,6 +66,9 @@ runFeatures(path.join(__dirname, '..', 'scope', '0.13', 'features'), {
       "The Rust runner's supervised copy stopped from outside is red: <how>",
       'In the Rust runner a clean run that something then ends with success stays green',
       'A Rust run whose supervised copy cannot start is red and says why',
+      // The Rust runner's row of the outline tagged D175 (another build); the rows
+      // for Node and for Bun through the check are bound.
+      'A success exit after one scenario has passed and before the others have run is red: <where>',
     ] },
     // The two Rust-only scenarios (D6, and D58 with D54): the Rust runner is another build.
     { feature: 'whole-sentence-patterns', scenarios: [

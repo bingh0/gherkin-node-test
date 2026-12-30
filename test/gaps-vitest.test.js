@@ -25,6 +25,7 @@
 // Not testable: `all-unmet` judged per run on vitest and per test file elsewhere, and the per-process limits of a watch-mode re-run (documentation of a mode, no one expectation).
 //
 // Gaps whose new test is here:
+//  unit 37 (E10): with the reporter, a step that replaces the file functions and leaves them stays silent: green, the older manifest stays
 //  a retry beside a skip prints both the re-invocation refusal and untagged-skip (red either way; first review, F3)
 //  `.only` in a test file names every scenario next to it as skipped, and the line's advice is wrong for a focus (first review, F3)
 //  without the reporter a test file that skips a scenario is not judged: green, silent, the older manifest untouched
@@ -78,4 +79,13 @@ test('vitest gap ".only in a test file": every scenario next to it is named as s
   assert.ok(r.status !== 0 && r.out.includes('the test file skipped the scenario "Sandboxed :: first one"') && r.out.includes('the test file skipped the scenario "Sandboxed :: second one"') && r.out.includes('Tag it @needs'),
     `${closed('.only in a test file', 'a focus is named as a focus, not as a skip with advice to tag a need')}\n${r.out}`);
   assert.strictEqual(r.read[MANIFEST], SEED, 'the older manifest stays');
+});
+
+test('vitest gap "replaced file functions beside the reporter": green, no line, the older manifest stays; without the reporter it is red (the control)', LIMIT, () => {
+  const stub = "const f = require('fs'); f.writeFileSync = () => {}; f.renameSync = () => {}; f.unlinkSync = () => {};";
+  const body = `runFeatures('features', { sandbox: (reg) => { reg.define(/^a thing$/, () => { ${stub} }); } }, { manifest: ${JSON.stringify(MANIFEST)} });\n`;
+  const r = run(body);
+  assert.ok(r.status === 0 && !r.out.includes('error[') && r.read[MANIFEST] === SEED, `${closed('replaced file functions beside the reporter', 'with the reporter a step that replaces the file functions is not seen')}\n${r.out}`);
+  const control = run(body, { noReporter: true });
+  assert.ok(control.status !== 0 && control.out.includes('error[manifest-placing-failed]'), `the control, without the reporter:\n${control.out}`);
 });

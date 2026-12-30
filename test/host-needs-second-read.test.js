@@ -47,7 +47,9 @@ test('F1.1: on vitest, a whole-directory unused-need leaves the sibling director
   const OLD = '{"run-manifest":1}\n{"file":"old.feature","title":"an older account","status":"passed"}\n';
   const entries = {
     bad: `runFeatures('bad', ${DEFINE}, { needs: [need('sandbox', ${JSON.stringify(EXPLAINED)}, () => true)] });\n`,
-    good: `runFeatures('good', ${DEFINE}, { manifest: 'good/m.ndjson' });\n`,
+    // Its own definer: under DEFINE's name the directory was red itself, and since D185 a red call with no failed
+    // row places nothing.
+    good: `runFeatures('good', ${DEFINE.replace('sandbox', 'good')}, { manifest: 'good/m.ndjson' });\n`,
   };
   const files = {
     'bad/bad.feature': 'Feature: Bad\n  Scenario: s\n    Given a thing\n',

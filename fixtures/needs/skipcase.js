@@ -44,7 +44,7 @@ function skipBody(rt, how) {
     : rt === 'Node' || rt === 'Deno' ? "test(name, (t) => { t.skip('host'); })"
       : vt ? 'test(name, (ctx) => { ctx.skip(); })' : 'test.skip(name, fn)';
   const plain = how.exitAfter
-    ? `test(name, async () => { await fn(); if (name.includes(${JSON.stringify(how.exitAfter.match)})) ${how.exitAfter.fn ?? 'process.exit'}(${how.exitAfter.code}); })`
+    ? `test(name, async () => { await fn(); if (name.includes(${JSON.stringify(how.exitAfter.match)})) { console.log('leaving'); ${how.exitAfter.fn ?? 'process.exit'}(${how.exitAfter.code}); } })`
     : 'test(name, fn)';
   return `${head}const wrapped = Object.assign((name, fn) => (${hit} ? ${skipped} : ${plain}), { skip: test.skip, todo: test.todo });\n`
     + `const bound = gnt.bindRunner(wrapped);\n${wrap(`bound.runFeatures(${dir}, ${definers}, ${opts});`)}\nconsole.log('gnt-skips: past the call');\n`;

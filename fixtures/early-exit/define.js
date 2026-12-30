@@ -28,6 +28,9 @@
 //   EXIT_HOW_AT_END  how END_HOOK ends it: process.exit (default) | Deno.exit
 //   LATE_RESET 1: a user exit listener, registered after the runner's own, that
 //              sets the exit code back to 0 (D19's first limit)
+//   EXIT_AFTER the scenario after whose end the test file's own code ends the process (set | saved | shown), with
+//              EXIT_CODE: a hook of the runtime that runs after each test, so the exit is in no scenario's life (D175;
+//              Node and Bun, the runtimes judged for it)
 const env = process.env;
 
 /** @param {string} how @param {number} code @param {any} [w] the world */
@@ -56,6 +59,7 @@ function endProcess(how, code, w) {
 
 /** @param {string} here @param {any} w the world */
 function step(here, w, reg) {
+  /** @type {any} */ (globalThis).earlyExitLastStep = here; // for EXIT_AFTER: the scenario whose step ran last
   if (here === 'set' && env.CATCH_LATE === '1') {
     try { reg.define(/^a late definition$/, () => {}); } catch { /* swallowed on purpose: the refusal stays on record */ }
   }
@@ -98,6 +102,10 @@ exports.defineDebt = (reg) => {
 exports.userCode = (/** @type {((fn: () => void) => void) | undefined} */ hook) => {
   const G = /** @type {any} */ (globalThis);
   if (env.LATE_RESET === '1') process.on('exit', () => { process.exitCode = 0; });
+  if (env.EXIT_AFTER) {
+    const afterEach = process.versions.bun ? require('bun:test').afterEach : require('node:test').afterEach;
+    afterEach(() => { if (G.earlyExitLastStep === env.EXIT_AFTER) process.exit(Number(env.EXIT_CODE ?? 0)); });
+  }
   if (env.END_HOOK === undefined || env.END_HOOK === '') return;
   const end = () => endProcess(env.EXIT_HOW_AT_END || 'process.exit', Number(env.END_HOOK));
   if (hook) hook(end); // vitest: its own afterAll, handed in by the spec

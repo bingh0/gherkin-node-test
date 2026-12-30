@@ -43,6 +43,22 @@ const DIFFERENCES = [
   'caught-refusal-green', 'shard-older-window', 'uncalled-registry-refusal',
   // Unit 30b: Bun through the check withholds for another test file's failing plain test; pinned in test/gaps-bun.test.js.
   'bun-other-file-red',
+  // Unit 33 (D175): a success exit before the end is not judged on Deno and plain Bun (test/gaps-deno.test.js,
+  // test/gaps-bun.test.js); on Bun a later test file not yet loaded is not known (test/gaps-bun.test.js); an exit
+  // through a saved reference is not seen (test/exit-before-end.test.js for Node, test/gaps-bun.test.js); a runner of the
+  // host's own, or a stub, is judged like the runtime's (test/exit-before-end.test.js; first review, F3).
+  'exit-before-end', 'bun-later-file', 'saved-exit', 'bound-runner-exit',
+  // Unit 38: what units 35 to 37 declared. Pinned: failing-todo, earlier-exit-listener, end-hook-after-skip and
+  // caught-parse-error (test/gaps-node.test.js), definer-exit-parked, bun-refusal-twice and folder-fault-filter (test/exit-before-end.test.js).
+  'failing-todo', 'earlier-exit-listener', 'end-hook-after-skip', 'caught-parse-error', 'definer-exit-parked', 'bun-refusal-twice', 'folder-fault-filter',
+  // Unit 38: seen by a run of its hand-over, with no test yet (the README marks them so).
+  'later-exit-listener', 'deno-load-error', 'vitest-own-handler', 'exit-code-in-step',
+  'hook-fails-row', 'scheduler-wait', 'exit-before-call',
+  // Unit 38, fix round. Pinned: exit-listener-lost and dropped-promise (test/gaps-node.test.js), vitest-file-functions
+  // (test/gaps-vitest.test.js), fake-timer (test/gaps-bun.test.js), bound-pending-timer (test/regressions-0.13.test.js). With no test yet: swallowed-failure, process-copy.
+  'exit-listener-lost', 'dropped-promise', 'swallowed-failure', 'process-copy', 'vitest-file-functions', 'bound-pending-timer', 'fake-timer',
+  // Unit 39: where Bun still runs a test file's exit listeners. Both pinned in test/gaps-bun.test.js.
+  'bun-refusal-exit-listener', 'bun-timer-exit-listener',
 ];
 
 /** The README's section of differences, from its heading to the next heading. */

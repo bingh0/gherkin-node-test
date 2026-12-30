@@ -60,3 +60,14 @@ test('D164: a runner bound in a plain Bun program (no bun test, so no check can 
   assert.strictEqual(run.files['run-manifest.ndjson'], SEED);
   assert.strictEqual(run.files['run-manifest.ndjson.pending'], null);
 });
+
+test('unit 39: a runner bound in a plain Bun program, a manifest asked for and a timer left pending: red with pending-timer, and Bun\'s refusal of an end hook outside `bun test` does not reach the scenario\'s caller', SLOW, () => {
+  const r = drive({ files: { 'features/counter.feature': COUNTER, 'plain.js': PLAIN.replace('() => {}); } }', '() => { setTimeout(() => {}, 60000).unref(); }); } }'), 'run-manifest.ndjson': SEED },
+    actions: [{ do: 'bun run', args: ['plain.js'] }], read: ['run-manifest.ndjson'] });
+  const [run] = r.results;
+  assert.notStrictEqual(run.status, 0, run.out);
+  assert.match(run.out, /error\[pending-timer\]/);
+  assert.doesNotMatch(run.out, /outside of the test runner/);
+  assert.match(run.out, /PLAIN-RESULT /);
+  assert.strictEqual(run.files['run-manifest.ndjson'], SEED);
+});

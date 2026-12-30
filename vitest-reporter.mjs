@@ -42,7 +42,7 @@ import path from 'node:path';
 import gnt from './index.js';
 
 const { SHARD_ENV, SHARD_KINDS, manifestText, testFileKey, NO_STEP_CODE } = gnt.shardProtocol;
-const { writePending, placeFromPending, realManifestPath, pendingState, pendingPath } = gnt.manifestFiles;
+const { writePending, placeFromPending, removeOwnPending, realManifestPath, pendingState, pendingPath, withheldAsRed, placeText, placingFailure } = gnt.manifestFiles;
 const { refusalText, featurePlace, REFUSAL_NAMES, failureFirstLine } = gnt.refusalFrame;
 
 /**
@@ -78,8 +78,22 @@ const readNamePattern = (v) => (typeof v.getGlobalTestNamePattern === 'function'
 const sameCall = (a, b) => a.dir === b.dir && a.manifest === b.manifest
   && a.testFile === b.testFile && a.project === b.project;
 
+/** Claims or parts in the order of their test files, then project, then manifest. @param {any} a @param {any} b */
+const byTestFile = (a, b) => {
+  const key = (/** @type {any} */ c) => [c.testFile, c.project, c.manifest, c.feature].join('\u0000');
+  return key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0;
+};
+
 /** @param {string} file @returns {string} */
 const rel = (file) => path.relative(process.cwd(), file) || file;
+
+/**
+ * D193: a manifest (or `file` beside it) as a place printed from the folder of its runFeatures call, which the claim
+ * or the part of the call holds. @param {{ manifest: string, from?: string }} c @param {string} [file]
+ */
+const askedPlace = (c, file = c.manifest) => ({ file, from: c.from });
+/** The path of a claim's manifest as a line of this reporter's own prints it. @param {any} c */
+const shownManifest = (c) => placeText(askedPlace(c));
 
 export default class GherkinNodeTestReporter {
   /** @type {any} */ vitest = null;
@@ -92,8 +106,9 @@ export default class GherkinNodeTestReporter {
   /** @type {boolean | null} */ staticFull = null;
   /** @type {number} */ runSeq = 0;
   // D163: a manifest this run judged placeable waits under its pending name until the whole process ends
-  // (placeAtRunEnd), as Node and Deno place theirs (D151). `endState`: what vitest knew when the judgement ended.
-  /** @type {{ m: string, text: string, runId: string }[]} */ waiting = [];
+  // (placeAtRunEnd), as Node and Deno place theirs (D151). `m`: its real place; `asked`: the path as its call's claim
+  // has it, which differs where that path is a link. `endState`: what vitest knew when the judgement ended.
+  /** @type {{ m: string, asked: string, from: string, text: string, runId: string, rows: any[], red: boolean }[]} */ waiting = [];
   /** @type {{ errors: number, exitCode: unknown, claims: any[] } | null} */ endState = null;
 
   /** @param {any} vitest */
@@ -183,7 +198,10 @@ export default class GherkinNodeTestReporter {
     if (asked.length === 0) return;
     // Unit 28b (the second CI run, Windows): the path with `/` on every system, as part A1 writes a path (the log:
     // "its manifest fixtures\.manifest-out\outside-4772\d134-whole-exit0.ndjson").
-    for (const m of asked) console.error(`gherkin-node-test: ${refusalText('unplaced-manifest', null, { path: rel(m).split(path.sep).join('/') })}`);
+    for (const m of asked) {
+      const c = /** @type {any} */ ([...whole, ...sharded].find((x) => x.manifest === m));
+      console.error(`gherkin-node-test: ${refusalText('unplaced-manifest', null, { path: shownManifest(c) })}`);
+    }
     if (code === 0) process.exitCode = 1;
   }
 
@@ -193,8 +211,11 @@ export default class GherkinNodeTestReporter {
    * @param {string} reason
    */
   async onTestRunEnd(modules, unhandledErrors, reason) {
-    const claims = this.readAll('claims');
-    const parts = this.readAll('parts');
+    // By test file, not by the name of the record (a hash that changes with the project's place on the disk): where a
+    // line takes one of several claims or parts (the folder of call a shared manifest is printed from, D193), it takes
+    // the same one in every run.
+    const claims = this.readAll('claims').sort(byTestFile);
+    const parts = this.readAll('parts').sort(byTestFile);
     const poisoned = this.readAll('poison');
     const calls = this.readAll('calls');
     const invoked = this.readAll('invoked');
@@ -319,14 +340,28 @@ export default class GherkinNodeTestReporter {
    * refused here, as before), steps 2 and 3 when the process ends (placeAtRunEnd). In watch mode the process does not
    * end between runs: each re-run places at its own end, as before (DECIDED IN THE BUILD, for review: the only
    * moment the run has to judge in watch mode).
-   * @param {string} manifest @param {string} text @param {(m: string) => void} onForeign
+   * @param {string} manifest @param {any[]} rows @param {boolean} red a check of a call of these rows failed (D185)
+   * @param {string} from the folder of the call (D193) @param {(m: string) => void} onForeign
    */
-  place(manifest, text, onForeign) {
+  place(manifest, rows, red, from, onForeign) {
     const m = realManifestPath(manifest);
     const runId = crypto.randomUUID();
+    const text = manifestText(rows);
     writePending(m, text, runId, onForeign);
-    if (this.vitest?.config?.watch) placeFromPending(m, text, runId);
-    else this.waiting.push({ m, text, runId });
+    const written = { m, asked: manifest, from, text, runId, rows, red };
+    if (this.vitest?.config?.watch) this.moveIn(written);
+    else this.waiting.push(written);
+  }
+
+  /**
+   * Steps 2 and 3, unless the run is red and no row reads failed (D185: the pending file stays, D132).
+   * DECIDED IN THE BUILD (unit 35): judged on the manifest placed, so for a sharded folder on the rows of all its
+   * shards, red where a check of any of them failed.
+   * @param {{ m: string, asked: string, from: string, text: string, runId: string, rows: any[], red: boolean }} w
+   */
+  moveIn(w) {
+    if (w.red && withheldAsRed(true, w.rows.map((r) => r.status), { file: w.asked, from: w.from })) return;
+    placeFromPending(w.m, w.text, w.runId, { file: w.asked, from: w.from });
   }
 
   /** The unhandled errors vitest holds now (what a worker's late error is added to). @returns {readonly unknown[]} */
@@ -340,7 +375,7 @@ export default class GherkinNodeTestReporter {
    * a worker could still deliver). A manifest that waits is placed unless vitest learned of a failure since the
    * judgement ended (an unhandled error it did not hand the reporter, or an exit code that changed): then it is
    * withheld, the failure is named as the run's other failures are (announceOutside), the exit code is 1, the older
-   * manifest stays and this run's pending file is removed (D21).
+   * manifest stays and this run's pending file is removed (D21), or stays where it cannot be.
    */
   placeAtRunEnd() {
     const waiting = this.waiting;
@@ -350,14 +385,17 @@ export default class GherkinNodeTestReporter {
     const errors = this.lateErrors();
     const late = errors.length > end.errors || process.exitCode !== end.exitCode;
     if (late) {
+      // D134, D28: a pending file that cannot be removed takes neither the line that says why, below, nor the removal of
+      // the others with it (thrown here, in the exit listener, it also kept the run directory). DECIDED IN THE BUILD, for
+      // review: no line of its own. It stays as the record of a withheld run, as on Node and Deno, and the next run
+      // replaces it (D132).
       for (const w of waiting) {
-        const left = pendingState(w.m);
-        if (left !== null && left !== 'foreign' && left.run === w.runId) fs.rmSync(pendingPath(w.m), { force: true });
+        try { removeOwnPending(w.m, w.runId); } catch { /* it stays: see above */ }
       }
       const fresh = errors.slice(end.errors);
       // second read of unit 18, 1.3: only the manifests that waited are withheld by this failure; a directory withheld
-      // earlier by its own problem has its own line
-      const waited = new Set(waiting.map((w) => w.m));
+      // earlier by its own problem has its own line. Compared as asked, on both sides: a claim does not hold the real path
+      const waited = new Set(waiting.map((w) => w.asked));
       const named = fresh.length > 0 && this.announceOutside(end.claims.filter((c) => waited.has(c.manifest)), fresh);
       // F7 of the first review (D166): the line has a name. The failure is one that came through no step (a global setup's
       // teardown, a coverage threshold); the exit code is all vitest says of it. DECIDED IN THE FIX ROUND, for unit 20:
@@ -365,7 +403,7 @@ export default class GherkinNodeTestReporter {
       if (!named) {
         const error = `the exit code became ${process.exitCode} after the run's last test file ended`;
         for (const w of waiting) {
-          console.error(`gherkin-node-test: ${refusalText('failure-outside-step', null, { scenario: null, error, manifest: rel(w.m).split(path.sep).join('/'), deno: false })}`);
+          console.error(`gherkin-node-test: ${refusalText('failure-outside-step', null, { scenario: null, error, manifest: placeText({ file: w.asked, from: w.from }), deno: false })}`);
         }
       }
       process.exitCode = 1;
@@ -373,11 +411,11 @@ export default class GherkinNodeTestReporter {
     }
     for (const w of waiting) {
       try {
-        if (pendingState(w.m) === 'foreign') throw Object.assign(new Error(refusalText('foreign-pending-file', featurePlace(pendingPath(w.m)), null)), { refusal: true });
-        placeFromPending(w.m, w.text, w.runId);
+        if (pendingState(w.m) === 'foreign') throw Object.assign(new Error(refusalText('foreign-pending-file', { file: pendingPath(w.m), from: w.from }, null)), { refusal: true });
+        this.moveIn(w);
       } catch (e) {
         console.error(/** @type {any} */ (e)?.refusal ? `gherkin-node-test: ${/** @type {Error} */ (e).message}`
-          : `gherkin-node-test: ${refusalText('manifest-placing-failed', featurePlace(w.m), { reason: failureFirstLine(e) })}`);
+          : `gherkin-node-test: ${refusalText('manifest-placing-failed', { file: w.asked, from: w.from }, placingFailure(e))}`);
         process.exitCode = 1;
       }
     }
@@ -401,14 +439,17 @@ export default class GherkinNodeTestReporter {
     for (const c of claims.filter((x) => x.feature === null && x.manifest)) {
       const part = parts.find((p) => p.whole === true && same(p, c));
       if (!part || poisoned.some((p) => p.whole === true && same(p, c))) continue;
+      // D165 before D185 (first review, F1): a red call in which every scenario is unmet places nothing and gets no
+      // notice. DECIDED IN THE FIX ROUND: a call that is not red is left as it was.
+      if (part.red && part.allUnmet) continue;
       const foreign = (/** @type {string} */ m) => {
-        throw Object.assign(new Error(refusalText('foreign-pending-file', featurePlace(pendingPath(m)), null)), { refusal: true });
+        throw Object.assign(new Error(refusalText('foreign-pending-file', askedPlace(c, pendingPath(m)), null)), { refusal: true });
       };
       try {
-        this.place(c.manifest, manifestText(part.rows), foreign);
+        this.place(c.manifest, part.rows, part.red, c.from, foreign);
       } catch (e) {
         problems.push(/** @type {any} */ (e)?.refusal ? /** @type {Error} */ (e).message
-          : `cannot write the manifest ${rel(c.manifest)}: ${/** @type {any} */ (e)?.message ?? e}`);
+          : refusalText('manifest-placing-failed', askedPlace(c), placingFailure(e)));
       }
     }
   }
@@ -441,7 +482,7 @@ export default class GherkinNodeTestReporter {
     const asked = [...new Set(claims.filter(placeable).map((c) => c.manifest))].sort();
     for (const m of asked.length > 0 ? asked : [null]) {
       console.error(`gherkin-node-test: ${refusalText('failure-outside-step', null,
-        { scenario, error, manifest: m === null ? null : rel(m).split(path.sep).join('/'), deno: false })}`);
+        { scenario, error, manifest: m === null ? null : shownManifest(claims.find((c) => c.manifest === m)), deno: false })}`);
     }
     return true;
   }
@@ -493,17 +534,25 @@ export default class GherkinNodeTestReporter {
           + `${owners.join(' and ')} — each feature file belongs to exactly one shard`
           + (files.size === 1 ? '; include the test file in one project only' : ''));
       }
-      /** @param {string} key @param {(c: any) => string} show @param {string} what @param {string} fix */
-      const agree = (key, show, what, fix) => {
+      /**
+       * @param {string} key @param {(c: any) => string} show @param {string} what @param {string} fix
+       * @param {(c: any) => string} [apart] used for every value where two different values show as one text
+       */
+      const agree = (key, show, what, fix, apart = show) => {
         /** @type {Map<string, any[]>} */
         const groups = new Map();
         for (const c of shards) groups.set(String(c[key]), [...(groups.get(String(c[key])) || []), c]);
         if (groups.size < 2) return;
+        const firsts = [...groups.values()].map((g) => g[0]);
+        const say = new Set(firsts.map(show)).size < firsts.length ? apart : show;
         bad(`the shards of ${rel(dir)} disagree about ${what}: `
-          + [...groups.values()].map((g) => `${show(g[0])} (${whoAll(g).join(', ')})`).join(' vs ') + ` — ${fix}`);
+          + [...groups.values()].map((g) => `${say(g[0])} (${whoAll(g).join(', ')})`).join(' vs ') + ` — ${fix}`);
       };
-      agree('manifest', (c) => (c.manifest === null ? 'no manifest' : rel(c.manifest)), 'the manifest',
-        'pass the same manifest option to every shard');
+      agree('manifest', (c) => (c.manifest === null ? 'no manifest' : shownManifest(c)), 'the manifest',
+        'pass the same manifest option to every shard',
+        // DECIDED IN THE FIX ROUND (unit 35, first review F5): two folders of call can give two manifests one text
+        // (D193); both are then printed from the reporter's own folder.
+        (c) => (c.manifest === null ? 'no manifest' : rel(c.manifest)));
       this.agreeOnWip(shards, rel(dir), who, bad);
       agree('spelled', (c) => rel(c.spelled), 'the directory\'s spelling',
         'spell the directory the same way in every shard (a symlink or another path to it would write mixed file paths)');
@@ -829,7 +878,7 @@ export default class GherkinNodeTestReporter {
     }
     for (const [manifest, mDirs] of dirsByManifest) {
       if (mDirs.size < 2 || ![...mDirs].some((d) => dirs.has(d))) continue;
-      problems.push(`${rel(manifest)} is the manifest of two feature directories (${[...mDirs].map(rel).sort().join(', ')}) — `
+      problems.push(`${shownManifest(claims.find((c) => c.manifest === manifest))} is the manifest of two feature directories (${[...mDirs].map(rel).sort().join(', ')}) — `
         + 'two accounts sharing one path silently overwrite each other; give each directory its own manifest path');
       for (const d of mDirs) { const e = dirs.get(d); if (e) e.dirBad = true; }
     }
@@ -844,18 +893,20 @@ export default class GherkinNodeTestReporter {
         this.explainMissing(dir, shards, lacking, judged, problems);
         continue;
       }
+      // D165 before D185, as for a whole call: here only where every shard of the folder is unmet through.
+      if (mine.some((p) => p.red) && mine.every((p) => p.allUnmet)) continue;
       // D62, D132: written beside and moved in, by the runner's one placing
       // sequence. A file under the pending name that is not the runner's is
       // refused there; the shards refused it at load already, so this meets
       // only one that appeared during the run.
       const foreign = (/** @type {string} */ m) => {
-        throw Object.assign(new Error(refusalText('foreign-pending-file', featurePlace(pendingPath(m)), null)), { refusal: true });
+        throw Object.assign(new Error(refusalText('foreign-pending-file', askedPlace(shards[0], pendingPath(m)), null)), { refusal: true });
       };
       try {
-        this.place(manifest, manifestText(mine.flatMap((p) => p.rows)), foreign);
+        this.place(manifest, mine.flatMap((p) => p.rows), mine.some((p) => p.red), shards[0].from, foreign);
       } catch (e) {
         problems.push(/** @type {any} */ (e)?.refusal ? /** @type {Error} */ (e).message
-          : `cannot write the manifest ${rel(manifest)}: ${/** @type {any} */ (e)?.message ?? e}`);
+          : refusalText('manifest-placing-failed', askedPlace(shards[0]), placingFailure(e)));
       }
     }
   }

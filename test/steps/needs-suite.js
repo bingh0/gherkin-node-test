@@ -103,7 +103,9 @@ function featureFiles(s) {
 
 /** @param {Suite} s the definer of the feature `sandbox` */
 function definerText(s) {
-  const sentences = new Set(['a thing', ...s.scenarios.flatMap((x) => x.sentences), ...s.codeOf]);
+  // Only what a scenario or an outline row says (and `codeOf`): a definition nothing says is a red check of the
+  // runner's own, and a run red for one places no manifest where no row failed (D185).
+  const sentences = new Set([...(s.outlineRows > 0 ? ['a thing'] : []), ...s.scenarios.flatMap((x) => x.sentences), ...s.codeOf]);
   const defs = [...sentences].filter((x) => !s.noCode.has(x)).map((x) => {
     const body = s.fails.has(x) ? "{ throw new Error('the steps fail'); }" : '{}';
     return `reg.define(/^${x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$/, () => ${body});`;

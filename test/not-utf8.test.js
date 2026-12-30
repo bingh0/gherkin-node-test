@@ -21,12 +21,12 @@ const STRICT = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 /** @param {Uint8Array} b */
 const strictAccepts = (b) => { try { STRICT.decode(b); return true; } catch { return false; } };
 
-test('the name not-utf8 is in the table, built, and marked as proposed in the code', () => {
+test('the name not-utf8 is in the table, built, and marked in the code as approved (D191)', () => {
   const entry = refusalFrame.REFUSAL_NAMES['not-utf8'];
   assert.ok(entry && entry.message, 'built');
   assert.strictEqual(entry.runner, 'both');
   assert.strictEqual(entry.reserved, false);
-  assert.match(fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8'), /PROPOSED NAME, NOT YET APPROVED BY THE OWNER \(D116, D149\)/);
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8'), /`not-utf8` \(D149\) is a name added in the build, approved for both runners\n\s*\/\/ \(D191\)/);
 });
 
 test('every case file is refused by the scan, with the line and the byte of the first bad sequence, and by the strict decoder', () => {
@@ -154,8 +154,11 @@ test('no feature file is read any other way: every read of a feature file in ind
   // Unit 10: node:timers/promises is a module of timers, not a way to read a file.
   const words = [...src.matchAll(/\b(readFileSync|readFile|readSync|openSync|createReadStream|(?<!timers\/)promises|TextDecoder|setEncoding)\b/g)].map((m) => m[1]);
   // Unit 7 added one read that is not of a feature file: the head of a pending manifest, to look for the runner's mark (openSync, readSync).
-  assert.deepStrictEqual(words, ['readFileSync', 'openSync', 'readSync', 'readFileSync'],
-    'the reads that are left are the byte reads of readFeatureText and of the shard loop, and the read of a pending manifest\'s head between them');
+  // Unit 33 added one more that is not of a feature file: Node's own record of an earlier attempt, named by --test-rerun-failures (the readFileSync after the two of unit 37).
+  // Unit 37 (E10, E35) takes two functions of fs at load, neither for a feature file: the read with which writeWhole looks
+  // at the manifest's transient file (the first readFileSync), and the `stat` of the runner's own file while timers are faked (promises).
+  assert.deepStrictEqual(words, ['readFileSync', 'promises', 'readFileSync', 'readFileSync', 'openSync', 'readSync', 'readFileSync'],
+    'after the two functions taken at load, the reads that are left are the byte reads of readFeatureText and of the shard loop, the read of a pending manifest\'s head between them, and before them the read of Node\'s record of an earlier attempt');
   const reads = [...src.matchAll(/decodeFeature\(fs\.readFileSync\(([^)]*)\)\)/g)].map((m) => m[1]);
   assert.deepStrictEqual(reads, ['file', 'at'], 'both go straight to the strict scan');
 });

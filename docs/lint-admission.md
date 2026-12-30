@@ -725,7 +725,10 @@ pin the shapes.*
    spelling `@needs:sandbox`.
 3. **Subset, never divergence**: the rule reads tag text. It reads no step, and a
    project with no need tag is not refused (pinned by "An ordinary tag that begins like
-   a need tag is left alone in a project that declares no need").
+   a need tag is left alone in a project that declares no need"). Since D195 a `#` that begins a
+   word after a tag begins a comment, so nothing after it is read; and a word with no `@` on a tag line
+   that holds nothing near a need tag is a plain refusal of the parser (lint rule `dialect`, "the word
+   <word> on this tag line is not a tag"), not a named one (`test/tag-line.test.js`).
 4. **Loudness stays rare**: an ordinary tag such as `@smoke` never matches; the shapes
    are the need tag's own misspellings (D141's shapes, widened by D144 to `=`, `(`, `/`, `.`, a bare
    `@needs` or `@need`, words on a need-tag line with no `@`, and, in the runner, `@need-<n>`,
@@ -834,7 +837,7 @@ Node" (D84, bound). `test/outside.test.js` and `test/place-at-exit.test.js` pin 
    scenarios started (D28's first clause). Vitest's retry case is not this refusal: it
    keeps its 0.12.1 refusal and wording (D79). No separate count here.
 
-### `early-exit` — 0.13.0, error (runner red, D18)
+### `early-exit` — 0.13.0, error (runner red, D18, D175, D176, D178, D187)
 
 *Anchor scenarios live in `scope/0.13/features/runs-that-end-early.feature`: "In the
 JavaScript runner a success exit during a scenario is red and names that scenario" and "A
@@ -843,20 +846,67 @@ that ends with failure code 3 keeps that code" (bound). The clean end-hook case 
 run that the user's own end hook ends with success stays green" (D57, bound). The Rust
 runner's naming of every running scenario is "In the Rust runner a success exit names every
 scenario that was running" (held in the wip register: another build). `test/early-exit.test.js`
-pins the messages.*
+pins the messages. Two more clauses (D175, D176; unit 33): "before every scenario had run"
+(anchor: "A success exit after one scenario has passed and before the others have run is
+red: <where>", with a row for Node and one for Bun through the check) and "before every check of the runner had
+run" (no scenario in the contract; `test/exit-before-end.test.js` pins both). A fifth clause
+(D176, D187; unit 36): "after the runner's own check "<name>" had failed"
+(`test/exit-before-end.test.js`). Only the clause of a running scenario ends "or let the step
+fail"; the other four end at "Remove the exit call."*
+
+**Greens that unit 36 turns red:** an exit with 0 after a failed check of the runner's own
+(Node, Bun, Deno, in a selected run too), a check of a call bound to a wrapper or a stub included
+(Node, Deno, Bun through the check; a stub that fails one on purpose too); after a scenario failed in a call bound to a wrapper
+or a stub (Node, Deno, Bun through the check), a stub that fails one on purpose included; inside
+a definer (Node; in a selected run not over a wholly parked folder); a selection in which no scenario ran, ended with 0 (Node; on Bun through the
+check a filter that matches only a check); a missing, empty, unreadable or wrong feature folder
+under a name filter (Node, Bun, Deno); through the check on Bun a whole run that ends with 0 and
+writes no report (`bun-report-missing`, below). No colour changes where only the manifest is now
+placed (D179), except a run whose checks had not run (red by this name already).
 
 1. **Unique remedy**: the message names the scenario that was running (or each running
    scenario in the Rust runner, or the failed scenario), says the run is red, and says to
-   remove the exit call or let the step throw. Pinned by the bound scenarios above.
-2. **Cheapest legal move**: remove the exit call, or let the step throw (both desired).
+   remove the exit call, and for a running scenario also to let the step fail. Pinned by the bound scenarios above. The two
+   clauses of D175 and D176 name no scenario, because none is at fault: they say what had
+   not run, and give the same remedy.
+2. **Cheapest legal move**: remove the exit call, or let the step fail (both desired).
    Moving the exit into the user's own end hook is **allowed**, not an evasion: D57 pins
    that a clean run ending with success there stays green. The cheapest move that
    changes a success exit into a failure code is still red (D18's last scenario keeps the
-   code). No evasion found.
+   code). No evasion found for those two clauses.
+   For the two clauses of D175 and D176 the answer is less clean. The desired moves are to
+   remove the exit call, or to move it into an end hook that runs after the last test
+   (D57, D176). Cheaper moves that turn the run green again and are **not desired**:
+   (a) running under a name pattern or a skip pattern that changes nothing (Node reads the
+   flag and takes the run for a selected one, which places no manifest and is green), or
+   under `run()` with `isolation: 'none'`, which is not judged (`run-isolation-none`);
+   (b) running the same file on Deno or with plain `bun test`, which are not judged
+   (`exit-before-end`); (c) ending the process through a reference to `process.exit` taken
+   before the `runFeatures` call, or on Bun through `import { exit } from 'node:process'`
+   (`saved-exit`), or by `process.reallyExit`: the runner does not see these as an exit
+   call (on Node the run is then red by `untagged-skip`, unless no manifest was asked for
+   and the runner's checks had not run either); (d) calling the lower-level entry points,
+   which have no recorder (`lower-level-entry`), or ending the process inside a definer,
+   before the call knows its scenarios (since unit 36 green only on Deno and plain Bun; on
+   Bun through the check in a selected run; and on Node where the run does not show its
+   selection, or in a selected run that no name filter or skip pattern on the command line
+   made, `exit-before-end`). Each is a declared limit, pinned by a
+   test but for `process.reallyExit`. The cheapest move of all, deleting the exit call,
+   is the desired one.
+   Two older ways to green are closed by unit 36: (e) an end hook that exits with 0 no longer
+   hides a failed check of the runner's own (D176); (f) an exit in the moment after the last
+   scenario now places the manifest (D179).
+   What the two clauses may refuse wrongly: a call bound to a stub or to a runner with a
+   filter of its own looks like a cut call (`bound-runner-exit`, pinned).
 3. **Subset, never divergence**: the refusal reads the process's exit code and the
    runner's scenario record. No feature text is read.
 4. **Loudness stays rare**: a step that ends the process with success mid-scenario is
-   rare, and the message names it. No separate count here.
+   rare, and the message names it. No separate count here. For D175 and D176 the count
+   was the census of real projects, which decided that the two clauses ship (D175, D176;
+   no project showed an `early-exit` line). In this repository's own suite before unit 33, three runs
+   the tests start end that way; one test read such a run as green and was changed by the
+   ruling, one pinned the closed limit of the end hook, one reads something else and
+   stays (`scope/0.13/handover/unit-33.md`, "The first census").
 
 ### `unplaced-manifest` — 0.13.0, error (runner red and Bun check, D134, D94)
 
@@ -974,7 +1024,7 @@ reserved in `REFUSAL_NAMES` as `unbuilt('gct')`: the supervised copy is the Rust
 `test/features-0.13.test.js`: "A Rust run whose supervised copy cannot start is red and says why"
 (`scope/0.13/features/runs-that-end-early.feature`, D59). Nothing in this repository pins the message.*
 
-1. **Unique remedy**: the message names the binary and the operating system error, and says no scenario
+1. **Unique remedy**: the message names the binary and the cause, and says no scenario
    ran and to fix the cause named. Pinned by the held scenario once it is bound.
 2. **Cheapest legal move**: not yet decided: the copy's supervision cannot be switched off (D59: "the
    runner never falls back to running without supervision"). **Not pinned** here.
@@ -994,6 +1044,52 @@ Rust runner a clean run that something then ends with success stays green" (D103
    `early-exit`, not this name (A2 row 24). **Not pinned** here.
 3. **Subset, never divergence**: the refusal reads how the copy ended. No feature text is read.
 4. **Loudness stays rare**: a copy stopped from outside is a job's time limit or an interrupt. No count here.
+
+### `second-run` — gherkin-cargo-test 0.13.0, error (Rust runner red, D203; a stub)
+
+*A stub, the Rust runner's alone. A second call of `run()` in one process is refused, so that one process gives one verdict. The name has no entry in this runner's `REFUSAL_NAMES`,
+because this runner never prints it; it is built and tested in the Rust repository. Nothing in this
+repository pins the message, which is row by row in `scope/0.13/NAMES-PROPOSAL.md`.*
+
+1. **Unique remedy**: call `run()` once, as the last act of `main`, and give each feature folder a test target of its own.
+2. **Cheapest legal move**: the same as the remedy. A `main` that loops over folders never makes the second call, and is
+   declared in that runner's README (D203). **Not pinned** here.
+3. **Subset, never divergence**: it reads the calls of one process. No feature text is read.
+4. **Loudness stays rare**: a target that calls `run()` twice; none was found when it was ruled. No count here.
+
+### `copy-end-unknown` — gherkin-cargo-test 0.13.0, error (Rust runner red, D205, D166; a stub)
+
+*A stub, the Rust runner's alone. The supervised copy ran, and the system does not say how it ended. The name has no entry in this runner's `REFUSAL_NAMES`,
+because this runner never prints it; it is built and tested in the Rust repository. Nothing in this
+repository pins the message, which is row by row in `scope/0.13/NAMES-PROPOSAL.md`.*
+
+1. **Unique remedy**: do not start the test binary with SIGCHLD ignored, and let no code in `main` wait for a process it
+   did not start.
+2. **Cheapest legal move**: the same as the remedy; an end that is not known is never read as green. **Not pinned** here.
+3. **Subset, never divergence**: it reads the system's answer about the copy only.
+4. **Loudness stays rare**: an end that almost nobody meets (D205). No count here.
+
+### `copy-report-failed` — gherkin-cargo-test 0.13.0, error (Rust runner red, D205, D166; a stub)
+
+*A stub, the Rust runner's alone. The supervised copy cannot write its report. The name has no entry in this runner's `REFUSAL_NAMES`,
+because this runner never prints it; it is built and tested in the Rust repository. Nothing in this
+repository pins the message, which is row by row in `scope/0.13/NAMES-PROPOSAL.md`.*
+
+1. **Unique remedy**: make sure the process can write in the system's temporary folder, and run again.
+2. **Cheapest legal move**: the same as the remedy; what is not reported is not judged as passed. **Not pinned** here.
+3. **Subset, never divergence**: it reads the system's error for the write only.
+4. **Loudness stays rare**: a full disk or a limit on file size. No count here.
+
+### `unmet-scenario` — gherkin-cargo-test 0.13.0, error (Rust runner red, D205, D189; a stub)
+
+*A stub, the Rust runner's alone. `--ignored` or `--include-ignored` started a scenario whose need this host lacks. The name has no entry in this runner's `REFUSAL_NAMES`,
+because this runner never prints it; it is built and tested in the Rust repository. Nothing in this
+repository pins the message, which is row by row in `scope/0.13/NAMES-PROPOSAL.md`.*
+
+1. **Unique remedy**: run the scenario on a host that has the need, or leave the flag out.
+2. **Cheapest legal move**: leave the flag out: the scenario then reads as unmet, which is the truth on that host. **Not pinned** here.
+3. **Subset, never divergence**: it reads the need tags and the answers of the declared checks, as the unmet status does.
+4. **Loudness stays rare**: only under one of the two flags, on a host that lacks a need. No count here.
 
 ### `bun-report-unchanged` — 0.13.0, error (Bun check, D118, D131, D129)
 
@@ -1015,7 +1111,14 @@ run it started: <case>", row "the report did not change", in `scope/0.13/feature
 
 *Anchor scenario: "On Bun the check refuses when it cannot show that what it reads belongs to the run it
 started: <case>", row "no report was written" (bound). `test/bun-check-table.test.js` and
-`test/bun-check.test.js` pin the folder case.*
+`test/bun-check.test.js` pin the folder case. Since unit 36 (D177) it is also said of a whole run
+that ends with 0 and wrote no report, with no manifest asked for (anchor: "On Bun through the check a
+clean run that the user's own end hook ends with success is red, even where no manifest was asked
+for"). Greens turned red: such a clean run; an end hook of an earlier test file that hid the later
+ones; an exit through a saved reference. One exception (unit 37): Bun told `--pass-with-no-tests` that
+finds no test file at all, with no `preload` in the project's configuration, ends 0. Where the report's
+folder exists the message also says "Bun writes no report where no test file registers a test, or where
+the process ends before Bun has written it." (the words are open until the final release).*
 
 1. **Unique remedy**: the message names the report path, and says either to create the folder or change the path, or to
    find in Bun's output why no report was written. Pinned by the row.
@@ -1208,7 +1311,7 @@ shared-manifest case under `--parallel`.*
 3. **Subset, never divergence**: the check reads the manifest paths the calls give. No feature text.
 4. **Loudness stays rare**: two test files that name one manifest is a copy-paste fault. No count.
 
-### `not-utf8` — 0.13.0, error (runner refusal at the file read, D149; a proposed name, not yet approved, D116; not in NAMES-PROPOSAL part A2)
+### `not-utf8` — 0.13.0, error (runner refusal at the file read, D149; the name approved by D191)
 
 *Anchor scenario: "A feature file whose bytes are not valid UTF-8 is refused by both runners" of
 `scope/0.13/features/more-refused-characters.feature` (D149, bound). `test/not-utf8.test.js` and
@@ -1227,7 +1330,7 @@ and not in the proposal's table of 38 names; the proposal was not edited (see th
    valid UTF-8.
 4. **Loudness stays rare**: a feature file saved in a legacy encoding. No count.
 
-### `unreadable-pattern` — 0.13.0, error (runner refusal at definition, D166; a proposed name, not yet approved, D116; not in NAMES-PROPOSAL part A2)
+### `unreadable-pattern` — 0.13.0, error (runner refusal at definition, D166; the name approved by D191)
 
 *Anchor: no scenario; D166 names it. `test/refusal-frame.test.js` pins the words and, on the runtime that runs
 the suite, a real process of `fixtures/refusal/cases/unreadable-pattern.fixture.js`; `test/whole-sentence.test.js`
@@ -1247,7 +1350,7 @@ that was given the object, the place is that line, and nothing is bound.*
    getter included, is read through its own slots and is accepted. No project of the census passes one; no
    count was needed.
 
-### `manifest-placing-failed` — 0.13.0, error (runner red printed at the end of the process, D166; a proposed name, not yet approved, D116; not in NAMES-PROPOSAL part A2)
+### `manifest-placing-failed` — 0.13.0, error (runner red while the test file loads, during the run or at its end, D166, D194; the name approved by D191)
 
 *Anchor: no scenario; D166 names it (D134 rules that a placing that fails turns the run red). `test/place-at-exit.test.js`
 pins the line on Node (three spellings), on Deno and, since the first review of unit 20, on the Bun check (one manifest, and two with one of them broken: the other is placed); `test/refusal-frame.test.js` pins the whole words. Printed, not
@@ -1264,9 +1367,16 @@ raised: at that moment no user code runs. It was first a line with new words and
 4. **Loudness stays rare**: the manifest's path names a directory, a file the process cannot replace, or a
    folder it cannot write. No count.
    Limit, not run (Windows): `EPERM` or `EBUSY` on a manifest another process holds open for longer than the
-   rename is tried again (about 2 seconds, D171), or on the removal of the
-   pending file after the manifest was placed, print this line with a fix sentence ("a file in a folder that
-   exists") that does not fit them (unit 20's Q6).
+   rename is tried again (about 2 seconds, D171, D173) prints this line with a fix sentence ("a file in a folder
+   that exists") that does not fit it (unit 20's Q6).
+
+*Second case, D173 (unit 32): the manifest was placed and this run's pending file could not be removed. Same name, its
+own words (open until the final release, D200): "the manifest was placed, and its pending file could not be removed:
+<reason>. The run is red. Remove that file, make sure this process can remove files in its folder, and run again." The
+four tests: the remedy is to remove the file and let the process remove files in its folder; the cheapest move is the
+same; it reads only the file system's answer; it is loud only when a removal or the look before it fails after the
+move. `test/rename-retry.test.js` pins it on Node, the Bun check and the reporter; `test/refusal-frame.test.js` pins
+the whole words.*
 
 ### `rest-signature`, scan widened — amended 2026-11-20 (warn), ships in 0.13.0
 

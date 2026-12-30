@@ -25,10 +25,12 @@ const FIXTURE_DIR = 'fixtures/early-exit';
 
 const SAVED = 'Counter :: the counter is saved';
 const SHOWN = 'Counter :: the counter is shown';
-const TAIL = 'The run is red. Remove the exit call, or let the step throw.';
+const TAIL = 'The run is red. Remove the exit call.';
+/** D187: the ending of the first clause only. */
+const TAIL_RUNNING = 'The run is red. Remove the exit call, or let the step fail.';
 
 /** @param {string} title */
-const whileLine = (title) => `gherkin-node-test: error[early-exit]: the process ended early, with code 0, while the scenario "${title}" was running. ${TAIL}`;
+const whileLine = (title) => `gherkin-node-test: error[early-exit]: the process ended early, with code 0, while the scenario "${title}" was running. ${TAIL_RUNNING}`;
 /** @param {string} title */
 const afterLine = (title) => `gherkin-node-test: error[early-exit]: the process ended early, with code 0, after the scenario "${title}" had failed. ${TAIL}`;
 

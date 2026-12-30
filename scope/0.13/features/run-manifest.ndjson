@@ -144,9 +144,10 @@
 {"file":"invisible-characters.feature","title":"An invisible character is refused wherever it stands: a carriage return not followed by a line feed as the last character of the file [8]","status":"passed"}
 {"file":"invisible-characters.feature","title":"An invisible character is refused wherever it stands: a carriage return not followed by a line feed in a comment line [5]","status":"passed"}
 {"file":"manifest-integrity.feature","title":"A file under the temporary manifest's name that is not the runner's is never touched","status":"passed"}
-{"file":"manifest-integrity.feature","title":"A full run that ends with no manifest of its own in place is red when the project asked for one: the JavaScript runner [1]","status":"passed"}
+{"file":"manifest-integrity.feature","title":"A full run that ends with no manifest of its own in place is red when the project asked for one: the JavaScript runner on vitest [1]","status":"passed"}
 {"file":"manifest-integrity.feature","title":"A full run that ends with no manifest of its own in place is red when the project asked for one: the Rust runner [2]","status":"unbound"}
 {"file":"manifest-integrity.feature","title":"A later run clears only temporary files of its own","status":"passed"}
+{"file":"manifest-integrity.feature","title":"A later run leaves another run's young temporary file in place","status":"passed"}
 {"file":"manifest-integrity.feature","title":"A later run replaces the temporary manifest an earlier run left","status":"passed"}
 {"file":"manifest-integrity.feature","title":"A run that finished with every scenario passed leaves nothing in the project but its manifest [1]","status":"passed"}
 {"file":"manifest-integrity.feature","title":"A run that finished with one scenario failed leaves nothing in the project but its manifest [2]","status":"passed"}
@@ -238,9 +239,13 @@
 {"file":"runs-that-end-early.feature","title":"A run whose scenarios all pass and that ends by itself reports success to the system","status":"passed"}
 {"file":"runs-that-end-early.feature","title":"A run with a failed scenario that ends by itself reports failure to the system","status":"passed"}
 {"file":"runs-that-end-early.feature","title":"A success exit after a scenario has failed is red in both runners","status":"passed"}
+{"file":"runs-that-end-early.feature","title":"A success exit after one scenario has passed and before the others have run is red: in the Rust runner [3]","status":"unbound"}
+{"file":"runs-that-end-early.feature","title":"A success exit after one scenario has passed and before the others have run is red: on Bun and the project runs the check that follows the tests [2]","status":"passed"}
+{"file":"runs-that-end-early.feature","title":"A success exit after one scenario has passed and before the others have run is red: on Node [1]","status":"passed"}
 {"file":"runs-that-end-early.feature","title":"In the JavaScript runner a success exit during a scenario is red and names that scenario","status":"passed"}
 {"file":"runs-that-end-early.feature","title":"In the Rust runner a clean run that something then ends with success stays green","status":"unbound"}
 {"file":"runs-that-end-early.feature","title":"In the Rust runner a success exit names every scenario that was running","status":"unbound"}
+{"file":"runs-that-end-early.feature","title":"On Bun through the check a clean run that the user's own end hook ends with success is red, even where no manifest was asked for","status":"passed"}
 {"file":"runs-that-end-early.feature","title":"The Rust runner's supervised copy stopped from outside is red: a kill from a job that timed out [2]","status":"unbound"}
 {"file":"runs-that-end-early.feature","title":"The Rust runner's supervised copy stopped from outside is red: an interrupt from the keyboard [1]","status":"unbound"}
 {"file":"runs-that-end-early.feature","title":"The Rust runner's supervised copy stopped from outside is red: the system ending it [3]","status":"unbound"}

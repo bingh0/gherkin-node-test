@@ -26,13 +26,20 @@
 //  two checks at once in one project may refuse one another (`bun-foreign-run`; first review, F3) : test/bun-check-table.test.js : a pending file of another run: bun-foreign-run
 //  a refusal of the call's own registry, caught and shown by a stub run: Bun is red with one line where Node and Deno are green (`caught-refusal-green`; D170) : test/one-manifest-rule.test.js : Bun: a refusal of the call that a stub run of its step showed, the step catching it: red, one line says the manifest was withheld and why
 //  a refusal of a registry of no call, caught, nothing showing it: the check places nothing where Node places (`uncalled-registry-refusal`) : test/one-manifest-rule.test.js : Bun: a step feeds a registry of no call a refused pattern and catches the refusal, nothing showing it: red, the refusal's line; the check places nothing
+//  plain Bun judges no call bound to a wrapper (D178; unit 36) : test/exit-before-end.test.js : D178 on plain Bun: not seen
+//  plain Bun does not judge an exit inside a definer, nor show a selection in which nothing ran (D175, D184; unit 36) : test/exit-before-end.test.js : D184 declared: plain Bun and Deno do not show it
 //
 // Gaps whose new test is here:
+//  unit 37 (D177's exception): a bunfig.toml that spells the `preload` key with an escape gets the exception, and an exit in that preload ends 0
+//  unit 39 (`bun-refusal-exit-listener`): on Bun an exit listener that sets the code to 0 hides every red of a run with a refusal or a folder fault
+//  unit 39 (`bun-timer-exit-listener`): on Bun a later exit listener that sets the code to 0 hides a run with a pending timer
+//  unit 37 (E35): a fake timer left pending is red (`pending-timer`) through the check and green on Node and Deno
 //  an explicit exit in a user end hook hides a test-file skip on Bun without the check (second read, item 2; the older test of that name runs Node only)
 //  a failing worker of the browser kind is not reported by Bun (D97, D126; second read, item 2: the test D126 asks for)
 //  a static ESM import of node:timers or node:timers/promises is not shared with the CommonJS object, so a timer set through it is not counted (first review, F4)
 //  Bun prints no line for a passing test under a coding agent's variable (the README's line `reporter-output`); the passing scenarios are read from its JUnit report
 //  a failing plain test in another test file of the run withholds the manifest through the check, where Node, Deno and vitest place it (the README's line `bun-other-file-red`; unit 30b)
+//  an exit with 0 between scenarios, before every scenario has run, is not judged on Bun without the check: green, no line (the README's line `exit-before-end`; D175, unit 33)
 const test = require('node:test');
 const assert = require('node:assert');
 const { spawnSync } = require('node:child_process');
@@ -140,4 +147,87 @@ test('Bun gap "another test file\'s failing test": through the check a failing p
   assert.ok(bun.read[MANIFEST] === SEED && bun.out.includes('error[bun-exit-disagrees]'),
     `${closed('another test file\'s failing test', 'through the check a failing plain test in another test file of the run withholds the manifest, where Node, Deno and vitest place it')}\n${bun.out}\n${bun.read[MANIFEST]}`);
   assert.ok((bun.pending?.[MANIFEST] ?? '').includes(THIS_RUN_ROW), `the run's pending file stays as its record:\n${bun.pending?.[MANIFEST]}`);
+});
+
+// Unit 33 (D175): plain `bun test` gives the runner no way to tell a whole run from a selected one (only the check's mark
+// does), so a success exit that comes before every scenario has run is not judged there: green, no line. The control:
+// the same test file through the check is red with the one early-exit line.
+const THREE = 'Feature: Sandboxed\n  Scenario: a sandboxed run is confined\n    Given a thing\n  Scenario: the counter is saved\n    Given a thing\n  Scenario: the counter is shown\n    Given a thing\n';
+test('Bun gap "exit before the end": without the check an exit with 0 after the first of three scenarios is green with no line, with and without a manifest; through the check the same file is red by early-exit (the control)', { timeout: 240000 }, () => {
+  // Two shapes: a wrapper bound with bindRunner that exits after the first scenario's body, and a hook of the test file
+  // beside Bun's own runner (whose scenarios install the runner's exit judge, so that only the missing mark of a check
+  // keeps the run from being judged).
+  const shapes = [
+    (/** @type {string | undefined} */ opts) => skipBody('Bun', { shape: 'wrapper', match: ['no such title'], opts, exitAfter: { match: 'confined', code: 0 } }),
+    (/** @type {string | undefined} */ opts) => "require('bun:test').afterEach(() => { if (globalThis.ran === 1) { console.log('leaving'); process.exit(0); } });\n"
+      + `runFeatures('features', { sandbox: (reg) => { reg.define(/^a thing$/, () => { globalThis.ran = (globalThis.ran ?? 0) + 1; }); } }, ${opts ?? `{ manifest: ${JSON.stringify(MANIFEST)} }`});\n`,
+  ];
+  for (const shape of shapes) {
+    const go = (/** @type {'plain' | 'check'} */ bun, /** @type {string | undefined} */ opts) => runCase('Bun', { bun, features: { 'sandbox.feature': THREE }, files: { [MANIFEST]: SEED }, read: [MANIFEST], body: shape(opts) });
+    const control = go('check', '{}');
+    assert.ok(control.status !== 0 && control.out.includes('error[early-exit]: the process ended early, with code 0, before every scenario had run.'), `the control:\n${control.out}`);
+    for (const opts of [undefined, '{}']) {
+      const r = go('plain', opts);
+      assert.ok(r.out.includes('leaving'), `the exit call was reached:\n${r.out}`);
+      assert.ok(r.status === 0 && !r.out.includes('early-exit'),
+        `${closed('exit before the end', 'a success exit between scenarios, before every scenario has run, is not judged on Bun without the check')}\n${opts}:\n${r.out}`);
+      assert.strictEqual(r.read[MANIFEST], SEED, 'the older manifest stays');
+    }
+  }
+});
+
+// --- Unit 37 -----------------------------------------------------------------
+
+const u = require('./gaps/unit37');
+
+test('Bun gap "an escaped preload key": beside --pass-with-no-tests and no test file, an exit in that preload ends 0', { timeout: 280000 }, () => {
+  const r = require('../fixtures/bun-check/client').drive({
+    files: { 'bunfig.toml': '[test]\n"pre\\u006coad" = ["./p.js"]\n', 'p.js': 'process.exit(0);\n' },
+    actions: [{ do: 'check', args: ['--pass-with-no-tests'], env: { NO_COLOR: '1' } }], read: [],
+  }).results[0];
+  assert.ok(r.status === 0, `${closed('an escaped preload key', 'a preload key spelled with an escape is not seen by the check')}\n${r.out}`);
+});
+
+test('Bun gap "a fake timer left pending": red through the check, green on Node and on Deno', { timeout: 280000 }, () => {
+  const bun = u.on('Bun', u.call('', "require('bun:test').jest.useFakeTimers(); setTimeout(() => {}, 50);"));
+  assert.ok(bun.status !== 0 && bun.out.includes('error[pending-timer]'), `${closed('a fake timer left pending', 'Bun judges a timer its own fake timers hold')}\n${bun.out}`);
+  for (const rt of /** @type {const} */ (['Node', 'Deno'])) {
+    const r = u.on(rt, u.call('', "require('node:test').mock.timers.enable(); setTimeout(() => {}, 50);"));
+    assert.ok(r.status === 0 && !r.out.includes('error[pending-timer]'), `${closed('a fake timer left pending', `${rt} does not judge a timer the runtime's fake timers hold`)}\n${r.out}`);
+  }
+});
+
+// Unit 39: a run with a refusal or a folder fault keeps `node:test`'s end hook (D186), so there `bun test` still runs
+// every test file's exit listeners, and one that sets the code turns the red run green, whatever made it red. A run
+// with neither is closed (test/regressions-0.13.test.js, "unit 39").
+const SETS_0 = "process.on('exit', () => { process.exitCode = 0; });\n";
+const OWN_TEST = "require('bun:test').test('plain', () => {});\n";
+const REFUSED = "runFeatures('features', { a: (r) => { r.define(/^a$/g, () => {}); } }, {});\n";
+const OWN_RED = "require('bun:test').test('own', () => { throw new Error('FIXTURE: own red'); });\n";
+/**
+ * Two test files of one run: `a` loads first. Each shape is red with no listener (the control) and 0 with it, both ways.
+ * @param {string} name @param {string} what @param {(listener: string) => Record<string, string>} entries @param {RegExp} report
+ */
+function hidden(name, what, entries, report) {
+  for (const bun of /** @type {const} */ (['plain', 'check'])) {
+    const control = u.on('Bun', '', { bun, entries: entries('') });
+    assert.ok(control.status !== 0 && report.test(control.out), `${what}, ${bun}, the control:\n${control.out}`);
+    const r = u.on('Bun', '', { bun, entries: entries(SETS_0) });
+    assert.ok(r.status === 0 && report.test(r.out), `${closed(name, 'on Bun an exit listener that sets process.exitCode = 0 hides this run')}\n${what}, ${bun}:\n${r.out}`);
+  }
+}
+
+test('Bun gap "bun-refusal-exit-listener": beside a listener that sets process.exitCode = 0, a caught refusal and a missing feature folder end 0, plain and through the check; without the listener each is red (the control)', { timeout: 280000 }, () => {
+  hidden('bun-refusal-exit-listener', 'a caught refusal', (l) => ({ a: `${l}try { ${REFUSED} } catch {}\n${OWN_TEST}` }), /error\[stateful-flag\]/);
+  hidden('bun-refusal-exit-listener', 'a missing feature folder', (l) => ({ a: `${l}try { runFeatures('no-such-folder', {}, {}); } catch {}\n${OWN_TEST}` }), /no-such-folder/);
+});
+
+test('Bun gap "bun-refusal-exit-listener", the rest of the run: a refusal nobody caught is hidden by a later listener in another test file, and beside a caught one a failing test of another test file is hidden, plain and through the check', { timeout: 280000 }, () => {
+  hidden('bun-refusal-exit-listener', 'a refusal nobody caught', (l) => ({ a: REFUSED, b: OWN_TEST + l }), /error\[stateful-flag\]/);
+  hidden('bun-refusal-exit-listener', 'a failing test in another file', (l) => ({ a: `${l}try { ${REFUSED} } catch {}\n${OWN_TEST}`, b: OWN_RED }), /FIXTURE: own red/);
+});
+
+// Unit 39: the pending-timer judgement is red by the exit code alone, so there the runner makes Bun run the listeners.
+test('Bun gap "bun-timer-exit-listener": beside a pending timer, a listener registered after the runner that sets process.exitCode = 0 ends 0, plain and through the check; without the listener the run is red (the control)', { timeout: 280000 }, () => {
+  hidden('bun-timer-exit-listener', 'a pending timer', (l) => ({ a: `runFeatures('features', { a: (r) => { r.define(/^a$/, () => { setInterval(() => {}, 60000).unref(); }); r.define(/^b$/, () => {}); } }, {});\n${l}` }), /error\[pending-timer\]/);
 });

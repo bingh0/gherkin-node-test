@@ -36,7 +36,7 @@ const { spawn } = require('node:child_process');
 const gnt = /** @type {any} */ (require('./index.js'));
 
 const { refusalText, featurePlace, failureFirstLine } = gnt.refusalFrame;
-const { pendingPath, pendingState, placeFromPending, PENDING_MARK } = gnt.manifestFiles;
+const { pendingPath, pendingState, placeFromPending, placingFailure, withheldAsRed, placeText, PENDING_MARK } = gnt.manifestFiles;
 const { BUN_RUN_ENV, BUN_CHECK_MARK } = gnt.bunCheck;
 
 // --- The arguments (part B1, questions 4, 5 and 13) ---------------------------
@@ -450,7 +450,7 @@ const AGREES = /** @type {Record<string, string>} */ ({
 const SHOWS = /** @type {Record<string, string>} */ ({ pass: 'a pass', failure: 'a failure', skipped: 'a skip', todo: 'a todo', none: 'no test' });
 
 /**
- * @typedef {{ id: string, testFile: string, manifest: string, features: string[],
+ * @typedef {{ id: string, testFile: string, manifest: string, asked?: string, from?: string, features: string[],
  *   scenarios: { test: string, file: string, title: string }[], checks: string[] }} Claim
  * @typedef {{ kind: 'none' } | { kind: 'foreign' } | { kind: 'file', text: string }} Pending
  * @typedef {{ path: string, config: string | null, before: string | null, after: string | null,
@@ -504,7 +504,8 @@ function namedSpelling(p) {
  *   outcomes: Record<string, { state: 'pending', checks?: Record<string, string>, failures?: Record<string, string | null> }
  *     | { state: 'withheld' } | undefined>,
  *   pendings: Record<string, Pending>, skips?: { testFile: string }[] }} run
- * @returns {{ lines: string[], place: { manifest: string, text: string }[], withheld: boolean }}
+ * @returns {{ lines: string[], place: { manifest: string, shown: { file: string, from?: string }, text: string, red: boolean,
+ *   statuses: string[] }[], withheld: boolean }}
  */
 function judge(run) {
   const { runId, exit, report, claims, outcomes, pendings, skips = [] } = run;
@@ -517,22 +518,38 @@ function judge(run) {
   const say = (name, place, detail) => { lines.push(`gherkin-node-test: ${refusalText(name, place, detail)}`); };
   /** @param {string} p */
   const rel = (p) => path.relative(cwd, namedSpelling(p)).split(path.sep).join('/');
-  // Zero claims: nothing is judged and nothing placed (part B1, question 14).
-  if (claims.length === 0) return { lines: [], place: [], withheld: false };
+  /**
+   * D193: a claim's manifest, or a file beside it, as a line names it: from the folder of its runFeatures call, as
+   * the runner on the other runtimes prints it. A claim with no such folder (one built by hand) is named from the
+   * check's own. @param {Claim} c @param {string} [file] @returns {{ file: string, from?: string }}
+   */
+  const shownPlace = (c, file = c.asked ?? c.manifest) => ({ file, from: c.from });
+  /** @param {Claim} c @param {string} [file] */
+  const shown = (c, file) => (c.from !== undefined ? placeText(shownPlace(c, file)) : rel(file ?? c.asked ?? c.manifest));
+  // Zero claims: nothing is placed (part B1, question 14). D177 (unit 36): a run that ended with 0 and left no report
+  // of Bun's cannot be told from one that was cut before its test files were loaded, with a manifest asked for or not.
+  // An unchanged report at a path the project names is no report of this run. (A partial run never gets here: main.)
+  if (claims.length === 0) {
+    if (exit.code === 0 && (report.text === null || (report.config !== null && report.before !== null && report.before === report.after))) {
+      say('bun-report-missing', null, { report: rel(report.path), config: report.config === null ? null : rel(report.config),
+        folder: report.folder ? null : rel(path.dirname(report.path)) });
+    }
+    return { lines, place: [], withheld: false };
+  }
 
   // Two test files of the run asking for one manifest (part B1, question 15).
   // Keyed by the real spelling; each keeps the spelling it was first given, to be named by (F1).
-  /** @type {Map<string, { given: string, files: Map<string, string> }>} */
+  /** @type {Map<string, { first: Claim, files: Map<string, string> }>} */
   const byManifest = new Map();
   for (const c of claims) {
     const m = realSpelling(c.manifest);
-    const entry = byManifest.get(m) ?? { given: c.manifest, files: new Map() };
+    const entry = byManifest.get(m) ?? { first: c, files: new Map() };
     const f = realSpelling(c.testFile);
     if (!entry.files.has(f)) entry.files.set(f, c.testFile);
     byManifest.set(m, entry);
   }
-  for (const { given, files } of byManifest.values()) {
-    if (files.size > 1) say('bun-shared-manifest', null, { path: rel(given), files: [...files.values()].map(rel).sort() });
+  for (const { first, files } of byManifest.values()) {
+    if (files.size > 1) say('bun-shared-manifest', null, { path: shown(first), files: [...files.values()].map(rel).sort() });
   }
   const shared = (/** @type {Claim} */ c) => (byManifest.get(realSpelling(c.manifest))?.files.size ?? 0) > 1;
 
@@ -549,15 +566,15 @@ function judge(run) {
     // One pending file cannot be two claims' account: said above.
     if (shared(c)) continue;
     const p = pendings[c.manifest] ?? { kind: 'none' };
-    if (p.kind === 'none') { say('unplaced-manifest', null, { path: rel(c.manifest), testFile: rel(c.testFile) }); continue; }
+    if (p.kind === 'none') { say('unplaced-manifest', null, { path: shown(c), testFile: rel(c.testFile) }); continue; }
     const mark = p.kind === 'file' ? PENDING_MARK.exec(p.text) : null;
-    if (p.kind === 'foreign' || !mark) { say('foreign-pending-file', featurePlace(pendingPath(c.manifest)), null); continue; }
-    if (mark[1] !== runId) { say('bun-foreign-run', featurePlace(pendingPath(c.manifest)), { found: mark[1], run: runId }); continue; }
+    if (p.kind === 'foreign' || !mark) { say('foreign-pending-file', shownPlace(c, pendingPath(c.manifest)), null); continue; }
+    if (mark[1] !== runId) { say('bun-foreign-run', shownPlace(c, pendingPath(c.manifest)), { found: mark[1], run: runId }); continue; }
     const text = /** @type {{ text: string }} */ (p).text.slice(mark[0].length);
     const rowsText = text.slice(text.indexOf('\n') + 1);
     const sha = /"sha256":"([0-9a-f]{64})"/.exec(mark[0]);
     if (!sha || crypto.createHash('sha256').update(rowsText, 'utf8').digest('hex') !== sha[1]) {
-      say('bun-pending-file-changed', featurePlace(pendingPath(c.manifest)), null);
+      say('bun-pending-file-changed', shownPlace(c, pendingPath(c.manifest)), null);
       continue;
     }
     /** @type {Map<string, string>} */
@@ -609,7 +626,7 @@ function judge(run) {
         continue;
       }
       const testFile = rel(c.testFile);
-      const pendingRel = rel(pendingPath(c.manifest));
+      const pendingRel = shown(c, pendingPath(c.manifest));
       // The first review's F1: a failure the row (or a check) records and a
       // failure Bun's report shows for that test are one failure only when
       // their messages match. The runner recorded the message where it can
@@ -703,7 +720,12 @@ function judge(run) {
 
   lines.sort();
   const place = lines.length === 0 && !withheld
-    ? claims.map((c) => ({ manifest: c.manifest, text: /** @type {any} */ (ready.get(c.id)).text })) : [];
+    ? claims.map((c) => {
+      const r = /** @type {{ rows: Map<string, string>, text: string }} */ (ready.get(c.id));
+      // D185: a claim's own account is red where a check of its call failed; a call is not red for another's.
+      const red = Object.values(/** @type {any} */ (outcomes[c.id])?.checks ?? {}).includes('failed');
+      return { manifest: c.manifest, shown: shownPlace(c), text: r.text, red, statuses: [...r.rows.values()] };
+    }) : [];
   return { lines, place, withheld };
 }
 
@@ -777,12 +799,16 @@ async function main(argv) {
   const configFile = path.resolve(cwd, parsed.config ?? 'bunfig.toml');
   /** @type {string | null} */
   let named = null;
+  // Unit 37: a preload of the project's own configuration runs before the check's (see `loaded` below).
+  let ownPreload = false;
   if (fs.existsSync(configFile)) {
     const configRel = path.relative(cwd, configFile).split(path.sep).join('/');
     /** @type {ReturnType<typeof readBunConfig>} */
     let config;
     try {
-      config = readBunConfig(fs.readFileSync(configFile, 'utf8'));
+      const text = fs.readFileSync(configFile, 'utf8');
+      ownPreload = /\bpreload\b/.test(text);
+      config = readBunConfig(text);
     } catch (e) {
       // A file that cannot be read (a folder, no right) is refused as one that
       // cannot be understood: the second read's 1.4.
@@ -825,7 +851,9 @@ async function main(argv) {
     const preload = path.join(folder, 'run.preload.js');
     fs.writeFileSync(preload, "'use strict';\n// Written by gnt-bun-test for one run; removed with its run folder.\n"
       + `globalThis[Symbol.for(${JSON.stringify(BUN_CHECK_MARK.description)})] = Object.freeze({ value: ${JSON.stringify(value)}, `
-      + `announced: process.env[${JSON.stringify(BUN_RUN_ENV)}] === ${JSON.stringify(value)}, partial: ${parsed.partial} });\n`);
+      + `announced: process.env[${JSON.stringify(BUN_RUN_ENV)}] === ${JSON.stringify(value)}, partial: ${parsed.partial} });\n`
+      // Unit 37: Bun loads a preload only once it has found a test file, so no mark says it found none.
+      + `require('node:fs').writeFileSync(${JSON.stringify(path.join(folder, 'loaded'))}, '');\n`);
     const own = path.join(folder, 'report.xml');
     const reportPath = named ?? own;
     const before = named === null ? null : sha256Of(named);
@@ -853,8 +881,12 @@ async function main(argv) {
     // Bun's code (part A6; D134's last clause).
     if (parsed.partial) return code;
     const { claims, outcomes, pendings, skips } = readRun(folder);
-    if (claims.length === 0) return code;
     const after = sha256Of(reportPath);
+    // Unit 37, the one exception to D177: Bun was told --pass-with-no-tests and found no test file at all. NARROWEST:
+    // the flag as written, no report of this run, no call on record, no mark of the check's preload, and no `preload`
+    // in the project's configuration (an exit there leaves no mark either).
+    if (code === 0 && claims.length === 0 && (after === null || after === before) && parsed.args.includes('--pass-with-no-tests')
+      && !ownPreload && !fs.existsSync(path.join(folder, 'loaded'))) return 0;
     const out = judge({
       runId, cwd, exit: { code }, claims, outcomes, pendings, skips,
       report: { path: reportPath, config: named === null ? null : configFile, before, after,
@@ -868,12 +900,13 @@ async function main(argv) {
     // every manifest is tried, and the run is red.
     let placingFailed = false;
     for (const p of out.place) {
+      // D185: its pending file stays (D132).
+      if (withheldAsRed(p.red, p.statuses, p.shown)) continue;
       try {
-        placeFromPending(p.manifest, p.text, runId);
+        placeFromPending(p.manifest, p.text, runId, p.shown);
       } catch (e) {
         placingFailed = true;
-        console.error(`gherkin-node-test: ${refusalText('manifest-placing-failed',
-          featurePlace(path.relative(realSpelling(cwd), namedSpelling(p.manifest)).split(path.sep).join('/')), { reason: failureFirstLine(e) })}`);
+        console.error(`gherkin-node-test: ${refusalText('manifest-placing-failed', p.shown, placingFailure(e))}`);
       }
     }
     return placingFailed && code === 0 ? 1 : code;

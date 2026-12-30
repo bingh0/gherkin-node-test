@@ -140,6 +140,9 @@ test('D132: a later run replaces the pending file an earlier run left, clears it
       'other.ndjson.pending': manifestFiles.pendingText(SEED, earlier),
     };
     for (const [name, text] of Object.entries({ ...leftovers, ...own })) fs.writeFileSync(path.join(dir, name), text);
+    // D172: only a short-lived file more than about 60 seconds old is cleared.
+    const past = new Date(Date.now() - 3600000);
+    for (const name of Object.keys(leftovers)) fs.utimesSync(path.join(dir, name), past, past);
     new ChildRun().registerDir(RED, 'red', { manifest: m }).run();
     assert.strictEqual(fs.readFileSync(m, 'utf8'), RED_TEXT);
     assert.deepStrictEqual(listing(dir), [...Object.keys(own), 'run-manifest.ndjson'].sort());
@@ -230,10 +233,15 @@ test('D134: the call\'s additive checks (an unused definition, a duplicate title
     const first = call().run([filter]);
     assert.strictEqual(first.calls[0].titles.filter((t) => t.endsWith('every definition has a consumer')).length, 1);
     assert.strictEqual(fs.readFileSync(m, 'utf8'), SEED, 'the unused-definition check did not run: not a full run');
-    call().run([filter, unused]);
-    assert.strictEqual(fs.readFileSync(m, 'utf8'),
-      '{"run-manifest":1}\n{"file":"features/a.feature","title":"skipped case","status":"skipped"}\n',
+    const second = call().run([filter, unused]);
+    // D185 (unit 35): the unused-definition check failed and no row reads failed, so the full run places nothing; it
+    // writes its pending file, which is what shows that it was judged as a full run.
+    assert.match(fs.readFileSync(`${m}.pending`, 'utf8'),
+      /\{"run-manifest":1\}\n\{"file":"features\/a\.feature","title":"skipped case","status":"skipped"\}\n$/,
       'once every check has run, the run is full');
+    assert.strictEqual(fs.readFileSync(m, 'utf8'), SEED);
+    // On Bun the check says it, here the stand-in in this process (test/red-call-places.test.js runs the real check).
+    if (!process.versions.bun) assert.match(second.out, /was withheld: the run is red and no row of it reads failed/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -458,6 +466,20 @@ test('a manifest path that is a symbolic link to a file not yet there is placed 
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a manifest path that is a chain of symbolic links to a file not yet there is placed at the chain\'s end, and every link is kept', { skip: isDeno ? 'symlinks on Deno' : NO_SYMLINKS }, () => {
+  const { dir, link, target: second } = linkedManifest(false);
+  try {
+    // The second link is relative too, and is read from its own folder, not from the first link's.
+    fs.mkdirSync(path.join(dir, 'end'));
+    fs.symlinkSync(path.join('..', 'end', 'last.ndjson'), second);
+    manifestFiles.placeManifest(link, TEXT, noForeign);
+    for (const l of [link, second]) assert.ok(fs.lstatSync(l).isSymbolicLink(), `the link is kept: ${path.relative(dir, l)}`);
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'end', 'last.ndjson'), 'utf8'), TEXT);
+    assert.deepStrictEqual(listing(path.join(dir, 'tgt')), ['real.ndjson'], 'nothing is left beside the second link');
+    assert.deepStrictEqual(listing(path.join(dir, 'end')), ['last.ndjson'], 'nothing is left beside the target');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('D134, vitest: a run that is not full stays green when the process ends before the reporter judges it', { skip: isBun || isDeno ? 'spawns vitest' : false }, () => {
   const { runShardProject } = require('../features/vitest/steps/shard-project.js');
   const exitZero = path.join(ROOT, 'fixtures', 'manifest-integrity', 'exit-zero.reporter.mjs');
@@ -538,4 +560,201 @@ test('D134, vitest watch mode: a slow judgement of an earlier run does not overw
     r.judging = false;
     if (env === undefined) delete process.env.GNT_SHARD_DIR; else process.env.GNT_SHARD_DIR = env;
   }
+});
+
+// --- D172: a later run clears a short-lived file only when it is old --------------------------------
+// The edge is exact on the judgement itself (the file's time and the two readings of the clock are its
+// arguments); the rows through the placing stage the file's time with utimes, a few seconds to each side.
+const GATE_MS = 60000; // the number the ruling gives, not the product's constant
+const NOW_MS = 1700000000000;
+const TEXT_AT_GATE = '{"run-manifest":1}\n';
+
+/** @param {string} m @param {number} age how long before now the file was last modified @returns {string} the staged short-lived file of an earlier run */
+function stageShortLived(m, age = 3600000) {
+  const file = `${m}.pending.${crypto.randomUUID()}`;
+  fs.writeFileSync(file, TEXT_AT_GATE);
+  const sec = (Date.now() - age) / 1000;
+  fs.utimesSync(file, sec, sec);
+  return file;
+}
+
+/** @param {number} now @param {() => void} fn run with a Date.now that lies, as a step's fake clock leaves it */
+function atClock(now, fn) {
+  const real = Date.now;
+  Date.now = () => now;
+  try { fn(); } finally { Date.now = real; }
+}
+
+for (const [what, age, old] of /** @type {const} */ ([
+  ['older than 60 seconds is old', GATE_MS + 1, true],
+  ['just younger than 60 seconds is not', GATE_MS - 1, false],
+  ['exactly 60 seconds old is not', GATE_MS, false],
+  ['dated more than 60 seconds ahead of the clock is old', -GATE_MS - 1, true],
+  ['dated just under 60 seconds ahead of the clock is not', -GATE_MS + 1, false],
+])) {
+  test(`D172: a file ${what}`, () => {
+    assert.strictEqual(manifestFiles.isOldLeftover(NOW_MS - age, NOW_MS, NOW_MS), old);
+  });
+}
+
+test('D172: a file is old only when both readings of the clock say so: one a step has faked cannot call a young file old', () => {
+  for (const [wall, steady] of [[0, NOW_MS], [NOW_MS, 0], [NOW_MS + 1e9, NOW_MS]]) {
+    assert.strictEqual(manifestFiles.isOldLeftover(NOW_MS, wall, steady), false, `${wall} ${steady}`);
+  }
+});
+
+for (const [what, age, removed] of /** @type {const} */ ([
+  ['70 seconds old is removed', GATE_MS + 10000, true],
+  ['50 seconds old is left', GATE_MS - 10000, false],
+  ['dated 70 seconds ahead of the clock is removed', -GATE_MS - 10000, true],
+  ['dated 50 seconds ahead of the clock is left', -GATE_MS + 10000, false],
+])) {
+  test(`D172: through the placing, a short-lived file of an earlier run ${what}`, () => {
+    const dir = scratch();
+    try {
+      const m = path.join(dir, 'run-manifest.ndjson');
+      const file = stageShortLived(m, age);
+      /** @type {string[]} */
+      const printed = [];
+      const error = console.error;
+      console.error = (...a) => { printed.push(a.join(' ')); };
+      try { manifestFiles.writePending(m, SEED, crypto.randomUUID(), noForeign); } finally { console.error = error; }
+      assert.strictEqual(fs.existsSync(file), !removed);
+      assert.deepStrictEqual(printed, [], 'nothing is printed');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+}
+
+// The first review's F1: a step's fake clock, left in place, made every other run's file "old".
+const FAKES = /** @type {const} */ ([
+  ['a replaced Date.now', false, (/** @type {() => void} */ fn) => atClock(1e12, fn)],
+  ['node:test mock.timers on Date', isBun || isDeno, (/** @type {() => void} */ fn) => {
+    const { mock } = require('node:test');
+    mock.timers.enable({ apis: ['Date'], now: 0 });
+    try { fn(); } finally { mock.timers.reset(); }
+  }],
+  ['setSystemTime of bun:test', !isBun, (/** @type {() => void} */ fn) => {
+    const bun = require('bun:test');
+    bun.setSystemTime(new Date(0));
+    try { fn(); } finally { bun.setSystemTime(); }
+  }],
+]);
+for (const [what, skip, under] of FAKES) {
+  test(`D172: another run's young short-lived file is left while ${what} stands`, { skip }, () => {
+    const dir = scratch();
+    try {
+      const m = path.join(dir, 'run-manifest.ndjson');
+      const file = stageShortLived(m, 0);
+      under(() => manifestFiles.writePending(m, SEED, crypto.randomUUID(), noForeign));
+      assert.ok(fs.existsSync(file));
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+}
+
+/**
+ * The stand-in for a file another program holds: `fs[call]` fails with `code` on `file` while `fn`
+ * runs, and the platform reads `platform`. It proves the logic, not Windows.
+ * @param {{ platform: string, call: 'lstatSync' | 'openSync' | 'unlinkSync', code: string, file: string }} stand @param {() => void} fn
+ * @returns {number} how often the call was made on the file
+ */
+function heldBy(stand, fn) {
+  const real = /** @type {any} */ (fs)[stand.call];
+  const platform = /** @type {PropertyDescriptor} */ (Object.getOwnPropertyDescriptor(process, 'platform'));
+  let tries = 0;
+  Object.defineProperty(process, 'platform', { value: stand.platform, configurable: true });
+  /** @type {any} */ (fs)[stand.call] = (/** @type {any} */ p, /** @type {any[]} */ ...rest) => {
+    if (String(p) !== stand.file) return real(p, ...rest);
+    tries += 1;
+    throw Object.assign(new Error(`${stand.code}: stand-in`), { code: stand.code });
+  };
+  try { fn(); } finally {
+    /** @type {any} */ (fs)[stand.call] = real;
+    Object.defineProperty(process, 'platform', platform);
+  }
+  return tries;
+}
+
+for (const call of /** @type {const} */ (['lstatSync', 'openSync', 'unlinkSync'])) {
+  for (const code of ['EPERM', 'EBUSY', 'EACCES']) {
+    test(`D173 (a stand-in, not Windows): on win32 another run's short-lived file that ${call} refuses with ${code} is left for a later run, after one try and with no red`, () => {
+      const dir = scratch();
+      try {
+        const m = path.join(dir, 'run-manifest.ndjson');
+        const file = stageShortLived(m);
+        const tries = heldBy({ platform: 'win32', call, code, file }, () => manifestFiles.writePending(m, SEED, crypto.randomUUID(), noForeign));
+        assert.strictEqual(tries, 1);
+        assert.ok(fs.existsSync(file));
+        assert.ok(fs.existsSync(`${m}.pending`), 'the run went on');
+      } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    });
+  }
+}
+
+test('D173: the same refusal where the platform is not win32, or another code on win32, is raised', () => {
+  for (const [platform, code] of [['linux', 'EPERM'], ['darwin', 'EBUSY'], ['win32', 'EIO']]) {
+    const dir = scratch();
+    try {
+      const m = path.join(dir, 'run-manifest.ndjson');
+      const file = stageShortLived(m);
+      assert.throws(() => heldBy({ platform, call: 'unlinkSync', code, file }, () => manifestFiles.writePending(m, SEED, crypto.randomUUID(), noForeign)), { code }, `${platform} ${code}`);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+// --- D173: the removal of the run's own pending file ------------------------------------------------
+/**
+ * A placing under a stand-in for win32 (not Windows), in which `stand` may wrap fs calls on the pending
+ * file once the manifest's own rename has happened.
+ * @param {(m: string, after: () => boolean) => Partial<Record<'lstatSync' | 'openSync' | 'unlinkSync', (real: any, p: any, rest: any[]) => any>>} stand
+ * @returns {{ pending: string | null, manifest: string }}
+ */
+function placedUnder(stand) {
+  const dir = scratch();
+  const m = path.join(dir, 'run-manifest.ndjson');
+  const platform = /** @type {PropertyDescriptor} */ (Object.getOwnPropertyDescriptor(process, 'platform'));
+  const any = /** @type {any} */ (fs);
+  const reals = { renameSync: any.renameSync, lstatSync: any.lstatSync, openSync: any.openSync, unlinkSync: any.unlinkSync };
+  let placed = false;
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    any.renameSync = (/** @type {any} */ a, /** @type {any} */ b) => { reals.renameSync(a, b); if (String(b) === m) placed = true; };
+    for (const [name, wrap] of Object.entries(stand(m, () => placed))) {
+      const real = reals[/** @type {'lstatSync'} */ (name)];
+      any[name] = (/** @type {any} */ p, /** @type {any[]} */ ...rest) => (placed && String(p) === `${m}.pending`
+        ? /** @type {any} */ (wrap)(real, p, rest) : real(p, ...rest));
+    }
+    try { manifestFiles.placeManifest(m, SEED, noForeign); } finally {
+      Object.assign(any, reals);
+      Object.defineProperty(process, 'platform', platform);
+    }
+    return { pending: fs.existsSync(`${m}.pending`) ? fs.readFileSync(`${m}.pending`, 'utf8') : null, manifest: fs.readFileSync(m, 'utf8') };
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+const eperm = () => Object.assign(new Error('EPERM: stand-in'), { code: 'EPERM' });
+/** @param {number} times @returns {(real: any, p: any, rest: any[]) => any} refuses that many times, then allows */
+const refused = (times) => { let n = 0; return (real, p, rest) => { if (n < times) { n += 1; throw eperm(); } return real(p, ...rest); }; };
+
+test('D173 (a stand-in, not Windows): the time the looks at the pending file wait is not taken from the removal\'s bound', () => {
+  // Seven refusals wait 10 + 20 + ... + 640 ms: most of one bound, for each of the two looks.
+  const r = placedUnder(() => ({ lstatSync: refused(7), openSync: refused(7), unlinkSync: refused(1) }));
+  assert.strictEqual(r.pending, null);
+  assert.strictEqual(r.manifest, SEED);
+});
+
+test('D173 (a stand-in, not Windows): a pending file another run put there while the removal waited is not the one removed', () => {
+  const theirs = manifestFiles.pendingText(SEED, crypto.randomUUID());
+  let tried = 0;
+  const r = placedUnder(() => ({ unlinkSync: (real, p, rest) => {
+    tried += 1;
+    if (tried === 1) { fs.writeFileSync(p, theirs); throw eperm(); }
+    return real(p, ...rest);
+  } }));
+  assert.strictEqual(r.pending, theirs);
+  assert.strictEqual(tried, 1, 'no removal of another run\'s file');
+});
+
+test('D173 (a stand-in): a pending file gone between the look and the removal is no failure', () => {
+  const r = placedUnder(() => ({ unlinkSync: (real, p) => { real(p); real(p); } }));
+  assert.strictEqual(r.pending, null);
+  assert.strictEqual(r.manifest, SEED);
 });

@@ -315,7 +315,7 @@ test('a run the runner withheld (a timer still pending) and said why: the check 
   assert.strictEqual(run.files['run-manifest.ndjson'], SEED);
 });
 
-test('a failing check of the runner\'s own (an unused definition): the check places the manifest Node would write, and ends with Bun\'s 1', SLOW, () => {
+test('a failing check of the runner\'s own (an unused definition), no row failed: the check places nothing and says so, as Node does, and ends with Bun\'s 1', SLOW, () => {
   const unused = "const path = require('node:path');\nconst gnt = require('$INDEX');\n"
     + "gnt.runFeatures(path.join(__dirname, 'features'), { counter: (reg) => { reg.define(/^a bound step$/, () => {}); reg.define(/^an unused step$/, () => {}); } }, "
     + "{ manifest: path.join(__dirname, 'run-manifest.ndjson') });\n";
@@ -324,7 +324,9 @@ test('a failing check of the runner\'s own (an unused definition): the check pla
   const [run] = r.results;
   assert.strictEqual(run.status, 1, run.out);
   assert.match(run.out, /\(fail\) counter :: every definition has a consumer/);
-  assert.strictEqual(run.files['run-manifest.ndjson'], '{"run-manifest":1}\n{"file":"features/counter.feature","title":"the counter is saved","status":"passed"}\n');
+  // D185 (unit 35): a red call places its manifest only if a row of it reads `failed`.
+  assert.strictEqual(run.files['run-manifest.ndjson'], SEED);
+  assert.match(run.out, /^gherkin-node-test: the manifest run-manifest\.ndjson was withheld: the run is red and no row of it reads failed\. /m);
 });
 
 // The first review's F1: work a passing scenario left behind fails while the

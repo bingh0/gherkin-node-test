@@ -112,6 +112,13 @@ const SHAPES = [
   { shape: 'a native method', make: () => console.log, verdict: 'unreadable: a native function' },
   { shape: 'a class', make: () => class K { constructor(/** @type {any} */ _w, /** @type {string} */ _n) {} }, verdict: 'unreadable: a class' },
   { shape: 'a class with no constructor', make: () => class K {}, verdict: 'unreadable: a class' },
+  // Unit 37 (E36): a method NAMED class is no class (0.12.1 accepted it).
+  { shape: 'a method named class', make: () => ({ class(/** @type {any} */ _w, /** @type {string} */ _n) {} }).class, verdict: 'accepted' },
+  { shape: 'a method named class, a space before its parameter list', make: () => (0, eval)('({ class (w, n) {} }).class'), verdict: 'accepted' },
+  { shape: 'a method whose name starts with class', make: () => (0, eval)('({ class$(w, n) {} }).class$'), verdict: 'accepted' },
+  { shape: 'a class with a comment before its name', make: () => (0, eval)('(class/*x*/A {})'), verdict: 'unreadable: a class' },
+  // Unit 37, declared limit (E36): a comment between the method's name and its bracket is still refused.
+  { shape: 'a method named class with a comment before its bracket (declared limit)', make: () => (0, eval)('({ class /*x*/ (w, n) {} }).class'), verdict: 'unreadable: a class' },
   { shape: 'a plain function whose string mentions native code', make: () => (/** @type {any} */ _w, /** @type {string} */ n) => n === '[native code]', verdict: 'accepted' },
   { shape: 'a plain function whose body reads as the native form', make: () => (0, eval)('(function f(w, n) { return "{ [native code] }"; })'), verdict: 'accepted' },
   { shape: 'a handler that describes itself with more parameters', make: describesMore, verdict: 'guard' },

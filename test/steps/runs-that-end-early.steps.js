@@ -14,6 +14,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const { run, ROOT, MANIFEST_DIR } = require('../../fixtures/early-exit/spawn');
+const { checkFixture } = require('../../fixtures/bun-check/client');
 
 /** The fixture's scenario keys, by the title the feature writes. */
 const KEY = { 'the counter is set': 'set', 'the counter is saved': 'saved', 'the counter is shown': 'shown' };
@@ -77,10 +78,20 @@ module.exports = (reg) => {
     w.env = { EXIT_IN: 'saved', EXIT_CODE: '3' };
     w.exactCode = true;
   });
+  // D175 (unit 33): the exit is made by a hook of the test file that runs after each test, in no scenario's life.
+  reg.define(/^a suite of 3 scenarios in which the test file's own code ends the process with the success code 0 after "([^"]+)" has passed and before the others have run$/,
+    (w, title) => { w.env = { EXIT_AFTER: keyOf(title), EXIT_CODE: '0' }; });
   reg.define(/^any manifest the project asked for is already in its real place$/, (w) => {
     // The suite asks for a manifest. Where the end hook calls exit, the runner
     // places it from that call (D151, Node and Deno); the Then lines read it in place.
     w.manifest = true;
+  });
+  // D177 (unit 36): the fixture asks for a manifest only where MANIFEST is set.
+  reg.define(/^the project asked for no manifest$/, (w) => { w.manifest = false; delete w.env.MANIFEST; });
+  reg.define(/^the reader of the verdict sees the check say that this run wrote no report$/, (w) => {
+    for (const r of w.results) {
+      assert.match(r.out, /^gherkin-node-test: error\[bun-report-missing\]: this run wrote no report at /m, `${r.rt}: ${r.out}`);
+    }
   });
   reg.define(/^the user's own end hook ends the process with the success code 0 after the last scenario$/, (w) => {
     w.env = { ...w.env, END_HOOK: '0' };
@@ -92,6 +103,14 @@ module.exports = (reg) => {
   });
   reg.define(/^the suite runs$/, (w) => { runAll(w); });
   reg.define(/^the suite runs in either runner$/, (w) => { runAll(w); });
+  // D175: one row for each runtime on which the run is judged (D153): Node (its flags say whether the run was selected)
+  // and Bun through the check (its mark says so). Deno and Bun without the check are not judged: their rows are the
+  // declared gaps "exit before the end" of test/gaps-deno.test.js and test/gaps-bun.test.js.
+  reg.define(/^the suite runs on Node$/, (w) => { w.results = [{ rt: 'Node', ...run('Node', w.env) }]; });
+  reg.define(/^the suite runs on Bun and the project runs the check that follows the tests$/, (w) => {
+    const viaCheck = checkFixture(path.join(ROOT, 'fixtures', 'early-exit', 'suite.fixture.js'), w.env, null);
+    w.results = [{ rt: 'Bun through the check', status: viaCheck.status, out: viaCheck.out }];
+  });
 
   reg.define(/^the system receives a success code from the process$/, (w) => {
     for (const r of w.results) assert.strictEqual(r.status, 0, `${r.rt}: ${r.out}`);
@@ -115,7 +134,13 @@ module.exports = (reg) => {
     for (const r of w.results) {
       assert.strictEqual(earlyLines(r).length, 1, `${r.rt}: ${r.out}`);
       // the whole sentence, with its fix (second read, 7.4)
-      assert.match(earlyLines(r)[0], /^gherkin-node-test: error\[early-exit\]: the process ended early, with code 0, (while|after) the scenario "[^"\n]+" (was running|had failed)\. The run is red\. Remove the exit call, or let the step throw\.$/, r.rt);
+      assert.match(earlyLines(r)[0], /^gherkin-node-test: error\[early-exit\]: the process ended early, with code 0, (while the scenario "[^"\n]+" was running\. The run is red\. Remove the exit call, or let the step fail|after the scenario "[^"\n]+" had failed\. The run is red\. Remove the exit call)\.$/, r.rt);
+    }
+  });
+  reg.define(/^the reader of the verdict sees one line saying the process ended early, before every scenario had run$/, (w) => {
+    for (const r of w.results) {
+      assert.deepStrictEqual(earlyLines(r), ['gherkin-node-test: error[early-exit]: the process ended early, with code 0, before every scenario had run. '
+        + 'The run is red. Remove the exit call.'], `${r.rt}: ${r.out}`);
     }
   });
   reg.define(/^that line names the scenario "([^"]+)"$/, (w, title) => {

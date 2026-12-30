@@ -129,7 +129,7 @@ function bunStandIn(env) {
   const os = require('node:os');
   const crypto = require('node:crypto');
   const { BUN_RUN_ENV, BUN_CHECK_MARK } = /** @type {any} */ (require('../../index.js')).bunCheck;
-  const { pendingPath, placeFromPending, PENDING_MARK } = /** @type {any} */ (require('../../index.js')).manifestFiles;
+  const { pendingPath, placeFromPending, withheldAsRed, PENDING_MARK } = /** @type {any} */ (require('../../index.js')).manifestFiles;
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), `gnt-bun-standin-${process.pid}-`));
   const runId = crypto.randomUUID();
   const value = `${runId}:${folder}`;
@@ -143,11 +143,16 @@ function bunStandIn(env) {
       for (const f of fs.readdirSync(path.join(folder, 'claims')).filter((n) => n.endsWith('.json'))) {
         const claim = JSON.parse(fs.readFileSync(path.join(folder, 'claims', f), 'utf8'));
         const outcomeFile = path.join(folder, 'outcomes', f);
-        if (!fs.existsSync(outcomeFile) || JSON.parse(fs.readFileSync(outcomeFile, 'utf8')).state !== 'pending') continue;
+        const outcome = fs.existsSync(outcomeFile) ? JSON.parse(fs.readFileSync(outcomeFile, 'utf8')) : null;
+        if (outcome?.state !== 'pending') continue;
         const text = fs.readFileSync(pendingPath(claim.manifest), 'utf8');
         const mark = PENDING_MARK.exec(text);
         if (!mark || mark[1] !== runId) continue;
-        placeFromPending(claim.manifest, text.slice(mark[0].length), runId);
+        const written = text.slice(mark[0].length);
+        // D185, as the check judges a claim: red for a check of its call and no row failed, nothing is moved in.
+        const statuses = written.split('\n').filter(Boolean).slice(1).map((l) => JSON.parse(l).status);
+        if (withheldAsRed(Object.values(outcome.checks ?? {}).includes('failed'), statuses, { file: claim.asked, from: claim.from })) continue;
+        placeFromPending(claim.manifest, written, runId);
       }
     } finally { fs.rmSync(folder, { recursive: true, force: true }); }
   } };

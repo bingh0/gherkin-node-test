@@ -288,7 +288,9 @@ module.exports = (reg) => {
 
   // --- D134 ------------------------------------------------------------------
 
-  reg.define(/^a suite for the JavaScript runner in which every scenario passes$/, (w) => {
+  // The row reads "on vitest" since D179: on Node and on Deno an exit right after the last
+  // scenario places the manifest during the exit, so the case arises on vitest only.
+  reg.define(/^a suite for the JavaScript runner on vitest in which every scenario passes$/, (w) => {
     w.case = {};
   });
 
@@ -390,7 +392,7 @@ module.exports = (reg) => {
     w.scratch = 'the project\'s own scratch file\n';
   });
 
-  reg.define(/^an earlier run was killed and left a temporary file of its own behind$/, (w) => {
+  reg.define(/^an earlier run was killed more than a minute ago and left a temporary file of its own behind$/, (w) => {
     // Staged from the bytes the placing sequence writes, not by a real kill:
     // a kill between a write and its rename cannot be timed reliably (D62's
     // note). The runner's own pendingText builds the earlier run's record.
@@ -399,19 +401,34 @@ module.exports = (reg) => {
       [`${MANIFEST}.pending`]: manifestFiles.pendingText(SEED, earlier),
       [`${MANIFEST}.pending.${earlier}`]: SEED,
     };
+    // D172: both staged files are dated past the gate, and not far past it: "more than a minute ago".
+    w.staged = new Date(Date.now() - 120000);
+  });
+
+  reg.define(/^another run of the same project wrote a temporary file of its own a moment ago and has not yet moved it into place$/, (w) => {
+    // The bytes the placing sequence writes under its short-lived name, dated now.
+    w.scratch = null;
+    w.young = `${MANIFEST}.pending.${crypto.randomUUID()}`;
+    w.leftovers = { [w.young]: SEED };
+    w.staged = null;
   });
 
   reg.define(/^a later run starts in the same project$/, (w) => {
     w.later = [];
     /** @param {string} dir */
     const stage = (dir) => {
-      fs.writeFileSync(path.join(dir, 'scratch.tmp'), w.scratch);
-      for (const [name, text] of Object.entries(w.leftovers)) fs.writeFileSync(path.join(dir, name), text);
+      if (w.scratch !== null) fs.writeFileSync(path.join(dir, 'scratch.tmp'), w.scratch);
+      for (const [name, text] of Object.entries(w.leftovers)) {
+        fs.writeFileSync(path.join(dir, name), text);
+        if (w.staged) fs.utimesSync(path.join(dir, name), w.staged, w.staged);
+      }
     };
     /** @param {string} runtime @param {string} dir @param {{ status: number | null, out: string }} r */
     const look = (runtime, dir, r) => ({ runtime, status: r.status, out: r.out,
-      scratch: fs.readFileSync(path.join(dir, 'scratch.tmp'), 'utf8'),
-      leftovers: Object.keys(w.leftovers).filter((n) => fs.existsSync(path.join(dir, n))) });
+      manifest: fs.readFileSync(path.join(dir, MANIFEST), 'utf8'),
+      scratch: w.scratch === null ? null : fs.readFileSync(path.join(dir, 'scratch.tmp'), 'utf8'),
+      leftovers: Object.keys(w.leftovers).filter((n) => fs.existsSync(path.join(dir, n))),
+      young: w.young && fs.existsSync(path.join(dir, w.young)) ? fs.readFileSync(path.join(dir, w.young), 'utf8') : null });
     for (const runtime of /** @type {const} */ (['Node', 'Deno'])) {
       const dir = project({});
       try {
@@ -431,9 +448,21 @@ module.exports = (reg) => {
     for (const r of w.later) {
       assert.strictEqual(r.status, 0, `${r.runtime}:\n${r.out}`);
       assert.strictEqual(r.scratch, w.scratch, r.runtime);
-      // The run did clear: its own leftovers are gone, so the file above was
-      // spared by the rule, not by a run that cleared nothing.
-      assert.deepStrictEqual(r.leftovers, [], `${r.runtime} left the earlier run's files`);
+    }
+  });
+
+  // The run did clear: its own leftovers are gone, so the file spared above was spared by the rule, not by a run that
+  // cleared nothing.
+  reg.define(/^the reader finds no temporary file that the earlier run left$/, (w) => {
+    for (const r of w.later) assert.deepStrictEqual(r.leftovers, [], `${r.runtime} left the earlier run's files`);
+  });
+
+  reg.define(/^a reader of the project's folders finds that temporary file byte-for-byte as it was$/, (w) => {
+    for (const r of w.later) {
+      assert.strictEqual(r.status, 0, `${r.runtime}:\n${r.out}`);
+      assert.strictEqual(r.young, SEED, `${r.runtime}:\n${r.out}`);
+      // The later run did place: a run that reached no clearing would spare the file too.
+      assert.notStrictEqual(r.manifest, SEED, `${r.runtime} placed no manifest:\n${r.out}`);
     }
   });
 

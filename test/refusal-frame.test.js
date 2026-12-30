@@ -42,25 +42,25 @@ const APPROVED = [
   'bun-pending-file-changed', 'bun-check-argument', 'bun-shared-manifest',
 ];
 // D143: the six reserved names.
-// Proposed by a build and not yet approved by the owner (D116): the table holds them after the approved names.
-const PROPOSED = ['not-utf8', 'unreadable-pattern', 'manifest-placing-failed']; // D149; the last two D166
+// Added in the build and approved after part A2 (D191): the table holds them after the names of part A2.
+const ADDED = ['not-utf8', 'unreadable-pattern', 'manifest-placing-failed']; // D149; the last two D166
 const RESERVED = ['bun-exit-disagrees', 'bun-report-disagrees', 'needs-disagree',
   'bun-pending-file-changed', 'bun-check-argument', 'bun-shared-manifest'];
 
-test('the name table holds every approved name once each, then the proposed ones, and nothing else', () => {
+test('the name table holds every name of part A2 once each, then those added in the build, and nothing else', () => {
   assert.strictEqual(APPROVED.length, 38);
-  assert.deepStrictEqual(Object.keys(REFUSAL_NAMES), [...APPROVED, ...PROPOSED]);
-  for (const name of [...APPROVED, ...PROPOSED]) assert.match(name, /^[a-z][a-z0-9-]*$/, 'the token pattern of part A1');
+  assert.deepStrictEqual(Object.keys(REFUSAL_NAMES), [...APPROVED, ...ADDED]);
+  for (const name of [...APPROVED, ...ADDED]) assert.match(name, /^[a-z][a-z0-9-]*$/, 'the token pattern of part A1');
   assert.deepStrictEqual(APPROVED.filter((n) => REFUSAL_NAMES[n].reserved), RESERVED);
 });
 
 test('the name table and each of its entries are frozen', () => {
   assert.ok(Object.isFrozen(REFUSAL_NAMES));
-  for (const name of [...APPROVED, ...PROPOSED]) assert.ok(Object.isFrozen(REFUSAL_NAMES[name]), name);
+  for (const name of [...APPROVED, ...ADDED]) assert.ok(Object.isFrozen(REFUSAL_NAMES[name]), name);
 });
 
 test('only the built names take refuse(): whole-sentence, stateful-flag, unreadable-handler, late-definition, invisible-character, the need declaration faults, untagged-skip, the near-miss need tag, the two duplicate names, pending-timer, unreported-worker, early-exit, the two manifest names so far, the Bun check\'s, and the proposed not-utf8, and the two names of D166', () => {
-  assert.deepStrictEqual([...APPROVED, ...PROPOSED].filter((n) => REFUSAL_NAMES[n].message), ['whole-sentence', 'stateful-flag', 'unreadable-handler', 'late-definition', 'invisible-character',
+  assert.deepStrictEqual([...APPROVED, ...ADDED].filter((n) => REFUSAL_NAMES[n].message), ['whole-sentence', 'stateful-flag', 'unreadable-handler', 'late-definition', 'invisible-character',
     'undeclared-need', 'unused-need', 'unexplained-need', 'undecided-need', 'duplicate-need', 'untagged-skip', 'duplicate-feature-name', 'near-miss-need-tag', 'pending-timer', 'unreported-worker', 'failure-outside-step', 'early-exit', 'unplaced-manifest', 'all-unmet', 'host-lacks-need', 'no-bun-check', 'foreign-pending-file',
     // Unit 11: the Bun check (rows 25 to 31, 36 to 38).
     'bun-report-unchanged', 'bun-report-missing', 'bun-report-scenarios-differ', 'bun-foreign-run', 'bun-start-failed', 'bun-exit-disagrees', 'bun-report-disagrees',
@@ -121,6 +121,15 @@ test('D166: manifest-placing-failed has its words, keeps the path and the reason
     'features/run-manifest.ndjson: error[manifest-placing-failed]: the manifest could not be placed when the process ended: '
     + 'Error: EISDIR: illegal operation on a directory, rename. The run is red. '
     + 'Make the manifest\'s path one this process can write, a file in a folder that exists, and run again.');
+});
+
+// The second case, the manifest placed and its pending file not removed; the sibling runner prints the same words.
+test('D173: manifest-placing-failed has its own words where the manifest was placed and its pending file not removed', () => {
+  const file = path.join(process.cwd(), 'features', 'run-manifest.ndjson');
+  assert.strictEqual(refusalText('manifest-placing-failed', featurePlace(file), { reason: 'Error: EACCES: permission denied, unlink', placed: true }),
+    'features/run-manifest.ndjson: error[manifest-placing-failed]: the manifest was placed, and its pending file could not be removed: '
+    + 'Error: EACCES: permission denied, unlink. The run is red. '
+    + 'Remove that file, make sure this process can remove files in its folder, and run again.');
 });
 
 test('refusalText checks the name as refuse does', () => {

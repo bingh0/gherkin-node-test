@@ -74,10 +74,19 @@
 // `deno test --allow-read --no-check` (read permission for the .feature files; see the README for --no-check).
 
 const fs = require('node:fs');
+// Unit 37 (E10): a step may replace JSON's functions and leave them; the runner keeps its own for its own files.
+const JSON = { parse: globalThis.JSON.parse, stringify: globalThis.JSON.stringify };
+// Unit 37 (E10, E35): and the two functions of fs its own looks go through, so that a mock of a step's is not asked.
+const [ownReadFile, ownStat] = [fs.readFileSync, fs.promises.stat];
+// Unit 37 (E5): and the process object, for putting the exit listeners back and for reading `_exiting`: a step may
+// leave `globalThis.process` replaced by a copy, which has no such methods and holds `_exiting` at `false` for good.
+// NARROWEST CHOICE, marked for the owner: the task named the two lines that put the listeners back; with those alone the
+// judge read the copy's mark, and the run ended 0 with the manifest not placed and no line.
+const ownProcess = process;
 const path = require('node:path');
 const assert = require('node:assert');
 const url = require('node:url');
-const { isMainThread } = require('node:worker_threads');
+const { isMainThread, BroadcastChannel: NodeBroadcastChannel } = require('node:worker_threads');
 const crypto = require('node:crypto');
 const util = require('node:util');
 
@@ -122,7 +131,11 @@ function registerTest(title, opts, fn) {
 /**
  * D18: the registrations whose scenarios are the process's own run, run by the
  * runtime's own runner. A stub or a host's other runner is run by code that
- * may fail scenarios on purpose, and is not watched for an early exit.
+ * may fail scenarios on purpose, so its scenarios get no marker of D18's
+ * (exitWatch). At an explicit exit with 0 a bound call is still judged from its
+ * own record: a scenario running or failed, a failed check of the runner's own,
+ * and in a whole run a call that was cut (D175, D176, D178: announceEarlyExit).
+ * Not under vitest, nor on Bun without the check.
  * @type {WeakSet<Function>}
  */
 const ownRunners = new WeakSet([registerTest]);
@@ -572,6 +585,11 @@ function statefulSentence(flags) {
 /** A scenario name on one line: an Examples cell may hold a line break (second read, 3.1). @param {string} name */
 const oneLine = (name) => String(name).replace(/\r?\n/g, '\\n');
 
+// D194: how the reason of `manifest-placing-failed` begins where the manifest was placed and the run's own pending
+// file could not be dealt with: which of the two calls failed. The Rust runner prints the same two verbs.
+const PENDING_CANNOT_REMOVE = 'cannot remove ';
+const PENDING_CANNOT_LOOK = 'cannot look at ';
+
 /** @type {Readonly<Record<string, RefusalName>>} */
 const REFUSAL_NAMES = Object.freeze({
   // What an author wrote (part A2, rows 1-13)
@@ -811,11 +829,16 @@ const REFUSAL_NAMES = Object.freeze({
     runner: /** @type {const} */ ('both'),
     reserved: false,
     subject: null,
-    /** @param {{ scenario: string, when: 'running' | 'failed' }} d `scenario` as "<Feature> :: <title>" */
-    message: ({ scenario, when }) => `the process ended early, with code 0, ${when === 'running'
-      ? `while the scenario "${oneLine(scenario)}" was running`
-      : `after the scenario "${oneLine(scenario)}" had failed`}. `
-      + 'The run is red. Remove the exit call, or let the step throw.',
+    // D175, D176 (unit 33): two more clauses, which name no scenario: the exit came between scenarios (`unrun`: a
+    // scenario of the run has no outcome), or before a check of the runner's own had run (`unchecked`).
+    // D187 (unit 36): five middle parts; `failed-check` names the check by its own title (D176).
+    /** @param {{ scenario?: string | null, check?: string | null, when: 'running' | 'failed' | 'failed-check' | 'unrun' | 'unchecked' }} d `scenario` as "<Feature> :: <title>" (`running` and `failed` only); `check` the check's test title (`failed-check` only) */
+    message: ({ scenario, check, when }) => `the process ended early, with code 0, ${when === 'running'
+      ? `while the scenario "${oneLine(String(scenario))}" was running`
+      : when === 'failed' ? `after the scenario "${oneLine(String(scenario))}" had failed`
+        : when === 'failed-check' ? `after the runner's own check "${oneLine(String(check))}" had failed`
+          : when === 'unrun' ? 'before every scenario had run' : 'before every check of the runner had run'}. `
+      + `The run is red. Remove the exit call${when === 'running' ? ', or let the step fail' : ''}.`,
   }),
   // D134 (part A2 row 18, the runner's template). No single place: the run as
   // a whole ended unplaced, so the name has no subject and the frame prints
@@ -902,7 +925,8 @@ const REFUSAL_NAMES = Object.freeze({
     message: ({ report, config, folder }) => `this run wrote no report at ${report}, `
       + `${config === null ? 'the path the check gave Bun' : `the path ${config} names`}`
       + `${folder === null ? '' : `; the folder ${folder} does not exist`}. No manifest was placed. `
-      + `${folder === null ? 'Find in Bun\'s output above why Bun wrote no report' : 'Create the folder or change the path'}.`,
+      // Unit 37: the two likeliest causes that Bun's output does not name. Proposed words; the owner settles them at the final release.
+      + `${folder === null ? 'Bun writes no report where no test file registers a test, or where the process ends before Bun has written it. Find in Bun\'s output above why Bun wrote no report' : 'Create the folder or change the path'}.`,
   }),
   // DECIDED IN THE BUILD (unit 11): a report the check cannot read as Bun's
   // JUnit report (cut short, or not Bun's) is this name's third case, with
@@ -1043,8 +1067,8 @@ const REFUSAL_NAMES = Object.freeze({
       + `${manifest}, and each would write it complete for its own scenarios only. No manifest was placed. `
       + 'Give each test file\'s runFeatures call a manifest of its own.',
   }),
-  // PROPOSED NAME, NOT YET APPROVED BY THE OWNER (D116, D149): `not-utf8` is the
-  // build's own. It is not one of the 38 names of part A2; the owner decides it.
+  // `not-utf8` (D149) is a name added in the build, approved for both runners
+  // (D191). It is not one of the 38 names of part A2.
   // The wording is written on the pattern of part A2 and ends with its fix
   // (D69). The place (file and the line of the first bad byte) comes from the
   // frame. A file read with a replacement character in place of its bad bytes is
@@ -1070,16 +1094,25 @@ const REFUSAL_NAMES = Object.freeze({
       + 'The registry matches only with a source and flags it could read. '
       + 'Pass a plain regular expression or an exact string.',
   }),
-  // The manifest could not be put in its place when the process ended. Printed,
-  // not raised: no user code runs then. The place is the manifest's own path,
-  // as for foreign-pending-file; `reason` is the first line of what failed.
+  // The manifest could not be written or put in its place (D194: at every door,
+  // in these words). At the end of the process it is printed, not raised: no
+  // user code runs then. While a test file loads it is raised through the
+  // frame, and during the run it is the error of the test or hook that wrote.
+  // The place is the manifest's own path, as for foreign-pending-file;
+  // `reason` is the first line of what failed.
   'manifest-placing-failed': Object.freeze({
     runner: /** @type {const} */ ('gnt'),
     reserved: false,
     subject: null,
-    /** @param {{ reason: string }} d */
-    message: ({ reason }) => `the manifest could not be placed when the process ended: ${reason}. The run is red. `
-      + 'Make the manifest\'s path one this process can write, a file in a folder that exists, and run again.',
+    // D173: `placed` is the second case, the manifest moved into its place and
+    // the run's pending file not removed. Its `reason` names that file and the
+    // call that failed on it (D194, the two prefixes above).
+    /** @param {{ reason: string, placed?: boolean }} d */
+    message: ({ reason, placed }) => placed
+      ? `the manifest was placed, and its pending file could not be removed: ${reason}. The run is red. `
+        + 'Remove that file, make sure this process can remove files in its folder, and run again.'
+      : `the manifest could not be placed when the process ended: ${reason}. The run is red. `
+        + 'Make the manifest\'s path one this process can write, a file in a folder that exists, and run again.',
   }),
 });
 
@@ -1092,7 +1125,12 @@ const REFUSAL_NAMES = Object.freeze({
  */
 const refusalNames = new WeakMap();
 
-/** @typedef {{ file: string, line?: number }} Place */
+/**
+ * `from`: the folder the path is printed from, when it is not the working folder of the moment. A line that names a
+ * manifest or its pending file prints from the folder of the runFeatures call (D193), which a step may have changed
+ * or removed since; a place in code follows the folder of the moment.
+ * @typedef {{ file: string, line?: number, from?: string }} Place
+ */
 
 /**
  * The place of the user's code that called into this module: the first stack
@@ -1130,7 +1168,7 @@ function featurePlace(file, line) {
  * @param {Place} place @returns {string}
  */
 function placeText(place) {
-  const rel = path.relative(process.cwd(), place.file).split(path.sep).join('/');
+  const rel = path.relative(place.from ?? process.cwd(), place.file).split(path.sep).join('/');
   // A whole file is its path alone; the line's separator follows (part A2).
   return place.line === undefined ? rel : `${rel}:${place.line}`;
 }
@@ -1180,13 +1218,45 @@ let unloadMark = -1;
 if (/** @type {any} */ (globalThis).Deno) globalThis.addEventListener('unload', () => { unloadMark = refusalsRaised.length; });
 
 /**
+ * Bun, unit 39: register the end hook of a call's test-file skips. `bun test` skips a test file's process 'exit'
+ * listeners at a natural end unless the file used an API of `node:test` (Bun 1.4.5, read in its source; its
+ * documentation does not say so), and with them running one that sets the code to 0 hides a red run. So
+ * `bun:test`'s afterAll, except while a test or hook of `node:test` runs (the listeners run already there): inside a
+ * test, `node:test`'s `after` fails that test, and speaks before the end hooks the test registers later, where
+ * afterAll speaks after them (one that exits ended the run with the line lost). `?.`: a Bun whose `node:test` cannot be
+ * asked gets afterAll (no such Bun was run); a throw here would be swallowed by the caller and the skip never judged.
+ * Not for the refusal's end hook (D186).
+ * @param {() => void} fn
+ */
+function bunEndHook(fn) {
+  const nodeTest = require('node:test');
+  if (nodeTest.getTestContext?.()) nodeTest.after(fn);
+  // A failure is handed to `done`, as `node:test`'s `after` does: Bun then runs the file's later end hooks too,
+  // where a hook that throws ends them. And a hook with no parameter hangs a running test of `node:test`.
+  else /** @type {any} */ (runnerModule).afterAll((/** @type {(e?: unknown) => void} */ done) => {
+    try { fn(); done(); } catch (e) { done(e); }
+  });
+}
+
+/**
+ * Bun, unit 39: a pending timer turns the run red by `process.exitCode` alone, which a later end hook of the test
+ * file can set back to 0; the exit judge sets it again. So in that shape Bun is made to run the exit listeners, the
+ * user's too (as before unit 39; DECLARED, `bun-timer-exit-listener`).
+ */
+function keepExitListeners() {
+  try { require('node:test').after(() => {}); } catch { /* not inside `bun test`: the listeners run there anyway */ }
+}
+
+/**
  * Arm the guards that turn the run red from the record when nothing else
  * showed this refusal. Per runtime, the one hook that runs at the end of the
  * test file whatever was filtered or caught:
  *  - Deno: the unload event (Deno.exit(1));
  *  - vitest: an error thrown from a timer, which vitest reports as unhandled;
- *  - Bun: node:test's after (through Bun's shim), which throws; Bun fires no
- *    'exit' event at a normal end;
+ *  - Bun: node:test's after (through Bun's shim), which throws; registering it
+ *    makes `bun test` run the file's 'exit' listeners, which it otherwise skips
+ *    (unit 39), and under a name filter that leaves out every test of the file
+ *    they are what makes the run red (D186), so this hook stays node:test's;
  *  - Node and Bun: one process 'exit' listener, for a process that ends with a
  *    success code (process.exit(0)) before the file's end; it prints every
  *    refusal not shown and turns the code to 1.
@@ -1253,6 +1323,21 @@ function armRefusalGuards(entry) {
 const exitWatch = { running: [], failed: null };
 
 let exitJudgeInstalled = false;
+/** The exit judge's listener, once installed (unit 37, E5: put back where a step removed it). @type {((given: number) => void) | null} */
+let exitJudge = null;
+/** As the runner found it: a fake clock may put another function in its place. */
+const ownQueueMicrotask = globalThis.queueMicrotask;
+/** Set while the process runs its exit listeners, by one the runner puts first (unit 37, E5). */
+let exiting = false;
+// `process._exiting` is the runtime's own mark that the process is ending, and no runtime documents it: Node, Bun and
+// Deno hold `false` in it from load and inside a listener run by an event emitted by hand, `true` in every real end.
+// Where a runtime has no such property nothing here or in the judge changes: the microtask below takes the marks back.
+const markExiting = () => { if (/** @type {any} */ (ownProcess)._exiting !== false) exiting = true; };
+/**
+ * D184 (unit 36): the filter guards of this process that an explicit exit may still have to ask (installFilterGuard).
+ * @type {Set<{ probe: FilterProbe, check: () => string | null }>}
+ */
+const selectionGuards = new Set();
 
 // --- Failures outside a step (D28, D29, D84, D135; unit 9) -------------------
 //
@@ -1287,8 +1372,11 @@ let exitJudgeInstalled = false;
  * @type {{ error: string, scenario: string | null }[]}
  */
 const outsideSeen = [];
-/** The manifests a recorder of this process will place and has not placed yet (as given). @type {Set<string>} */
-const manifestsPending = new Set();
+/**
+ * The manifests a recorder of this process will place and has not placed yet (resolved at the call, D174), each with
+ * the folder of that call (D193). @type {Map<string, string>}
+ */
+const manifestsPending = new Map();
 /** The manifests a printed failure-outside-step line has named as withheld. @type {Set<string>} */
 const manifestsNamed = new Set();
 
@@ -1304,35 +1392,110 @@ const manifestsNamed = new Set();
 
 /**
  * Manifests whose pending file is written and whose placing waits for the end.
- * @type {{ manifestPath: string, m: string, text: string, runId: string, withheld: () => boolean }[]}
+ * @type {{ manifestPath: string, from: string, m: string, text: string, runId: string, withheld: () => boolean, red: () => boolean }[]}
  */
 const placingsAtEnd = [];
+/**
+ * D179 (unit 36): the calls whose placing an explicit exit may still have to arm (see createManifestWriter).
+ * @type {Set<{ manifestPath: string, from: string, arm: () => void }>}
+ */
+const owedAtExit = new Set();
 let placedAtEnd = false;
 
 /**
  * Unit 13, first review (F1, F2): set when the process is ended by an explicit
  * `process.exit` call (wrapped in the exit judge below; a direct `Deno.exit` runs no judge of skips, measured). A scenario
  * with no outcome in such a process was not reached: it is not one the test
- * file skipped, and the run is not whole.
+ * file skipped. Unit 33 (D175): the run was CUT SHORT, which is not the same as a run that was SELECTED (runIsSelected):
+ * a cut run is judged by the exit judge (announceEarlyExit), not by the judge of test-file skips.
  */
 let explicitExit = false;
 
 /**
- * Unit 13, first review (F1): is this run known not to be a whole run? Node: a
- * name pattern or a skip pattern is on its command line (the flags the filter
- * guard reads). Bun: the check says the run is partial (its mark, which a call
+ * Node (unit 33, fix round, F1 and F2): the flags this process was given, on its command line and in NODE_OPTIONS (Node
+ * applies those to a test file run directly and shows them nowhere else; its quoting: double quotes, a backslash inside
+ * them), and whether `--test-rerun-failures` names a file that holds a test an earlier attempt passed (what passed there
+ * does not run again). A first attempt is a whole run, and so is one after attempts that passed nothing (an empty list,
+ * empty records; second read of unit 33). Read as the runner loads, before a test can change the folder.
+ * @type {string[]}
+ */
+const nodeFlags = isBun || isDeno ? [] : [...process.execArgv, ...(String(process.env.NODE_OPTIONS ?? '').match(/(?:[^\s"]|"(?:\\.|[^"\\])*"?)+/g) ?? [])
+  .map((word) => word.replace(/"((?:\\.|[^"\\])*)"?/g, (_, inner) => inner.replace(/\\(.)/g, '$1')))];
+const laterAttempt = flagValues(nodeFlags, '--test-rerun-failures').some((file) => {
+  // A file that is missing, or that Node cannot read as its own record either, leaves nothing out.
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')).some((/** @type {object} */ attempt) => Object.keys(attempt).length > 0); } catch { return false; }
+});
+
+/**
+ * Unit 13, first review (F1): is this run known to be a selected run, not a whole one? Node: one of its own flags that
+ * leave a scenario of a test file out was given (nodeFlags; test/exit-before-end.test.js holds the list of Node's
+ * flags against `node --help`). Bun: the check says the run is partial (its mark, which a call
  * with a bound wrapper reads too). Deno: the filter is not readable (declared limit).
  * @returns {boolean}
  */
-function runIsNotWhole() {
-  if (explicitExit) return true;
+function runIsSelected() {
   if (isBun) return bunCheckRun().accepted?.partial === true;
   if (isDeno) return false;
+  /** @param {string} flag */
+  const given = (flag) => flagValues(nodeFlags, flag).length > 0;
   // Fix round, first review F1: `--test-only` is a run filter of Node's own (a file with no only test runs nothing).
-  return flagValues(process.execArgv, '--test-name-pattern').length > 0 || flagValues(process.execArgv, '--test-skip-pattern').length > 0
-    || process.execArgv.includes('--test-only')
+  return given('--test-name-pattern') || given('--test-skip-pattern') || nodeFlags.includes('--test-only')
+    // Unit 33, fix round (F2): Node's filter by test tags, and a later attempt that runs only what failed before.
+    || given('--experimental-test-tag-filter') || laterAttempt
     // Second read, finding 2.2: a shard (`--test-shard=N/M`, M above 1) runs part of the test files: not a full run.
-    || flagValues(process.execArgv, '--test-shard').some((v) => Number(v.split('/')[1]) > 1);
+    || flagValues(nodeFlags, '--test-shard').some((v) => Number(v.split('/')[1]) > 1);
+}
+
+/**
+ * Is this run not one the judge of test-file skips reads: selected, or cut short by an explicit exit (unit 13, F1, F2)?
+ * @returns {boolean}
+ */
+function runIsNotWhole() {
+  return explicitExit || runIsSelected();
+}
+
+/**
+ * D175, D176, D178 (units 33, 36): what each runFeatures call the process judges itself (Node, Bun, Deno; not vitest, not a shard)
+ * knows when the process ends, read from its recorder's own record (createManifestWriter): is a scenario of the call
+ * without an outcome (`unrun`), and has a check of the call's own not run (`unchecked`)? For the words of the line
+ * (D18's clauses come first): the scenario whose body has begun and not ended, and the first one that failed.
+ * `shown` (unit 36): this process shows what was selected of the call's test file, so `unrun` and `unchecked` can be
+ * judged. `failedCheck`: the title of the first check of the call that failed, of a bound runner's call too (D178).
+ * @type {Set<() => { shown: boolean, unrun: boolean, unchecked: boolean, running: string | null, failed: string | null, failedCheck: string | null }>}
+ */
+const callStates = new Set();
+
+/**
+ * D175 (unit 33, fix round, F1): asked at a runFeatures call on Node: does this process show what was selected of its
+ * test file? Then runIsSelected answers for it. Where nothing shows it the call is not judged for an exit before the end.
+ *  - A test file's own process (`node --test`, `run()` with the default isolation) says so in NODE_TEST_CONTEXT: every
+ *    filter, one of a configuration file included, is handed to it as a flag.
+ *  - `node --test --test-isolation=none` has `--test` and its filters on its own command line, unless a configuration file
+ *    gives them.
+ *  - A test file run directly has no filter but a flag. The program itself is then what loads the test file: a frame of
+ *    Node's start of a program is on the stack of the call, or the OLDEST frame of the stack that is not Node's own is
+ *    in the program's file (a function of the program that the test file calls is not enough: second read of unit 33).
+ *    Under `run()` with isolation none neither holds (measured, Node 24.24 and 26.15): `run()` loads the file later, in the caller's process, and its
+ *    name patterns are in no flag. Not known either, so not judged (declared): a test file run directly whose call is
+ *    made by another module after an await.
+ * @returns {boolean}
+ */
+function nodeShowsItsSelection() {
+  if (process.env.NODE_TEST_CONTEXT) return true;
+  if (process.execArgv.some((flag) => /^--(?:experimental-(?:default-)?)?config-file(?:=|$)/.test(flag))) return false;
+  if (process.execArgv.includes('--test')) return true;
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = Infinity;
+  const stack = String(new Error().stack);
+  Error.stackTraceLimit = limit;
+  if (/node:internal\/(?:main\/|modules\/run_main)/.test(stack)) return true;
+  const program = process.argv[1];
+  if (!program) return false;
+  const files = [program];
+  // The file Node loads for that name: a name without its extension, a folder, a link (second read of unit 33).
+  try { files.push(require.resolve(program)); } catch { /* a program that is no file */ }
+  const oldest = stack.split('\n').filter((line) => /:\d+:\d+\)?$/.test(line) && !/(?:\(|at (?:async )?)node:/.test(line)).pop() ?? '';
+  return files.some((file) => oldest.includes(`${file}:`) || oldest.includes(`${url.pathToFileURL(file).href}:`));
 }
 
 /**
@@ -1379,17 +1542,48 @@ function printFileSkips(skipped) {
 }
 
 /**
+ * D185: the notice of a manifest withheld because the run is red and no row of it reads failed. One text in both
+ * runners after the program's name; no name in square brackets (a notice, not a red of its own).
+ * @param {string} shown the manifest's path, as a message prints it
+ */
+const redWithheldText = (shown) => `the manifest ${shown} was withheld: the run is red and no row of it reads failed. `
+  + 'A manifest already in that place is not this run\'s.';
+
+/**
+ * D185: the one judgement of a red call at the moment it places its manifest: a call whose own account is red places
+ * it only if a row of it reads `failed`. Asked after everything else that withholds a manifest, so that the notice
+ * is said only where this is the sole reason. True: do not place; the notice is printed. `red`: what the caller's
+ * own account says, which is today a failed check of the call. Unit 36 passes true for an exit that makes the run
+ * red (D175, D176).
+ * @param {boolean} red @param {string[]} statuses the status of each row of the manifest
+ * @param {Place} asked the manifest, as it was asked for
+ * @returns {boolean}
+ */
+function withheldAsRed(red, statuses, asked) {
+  if (!red || statuses.includes('failed')) return false;
+  console.error(`gherkin-node-test: ${redWithheldText(placeText(asked))}`);
+  return true;
+}
+
+/**
  * Place every manifest that waits for the end, once per process. A manifest
  * is withheld when anything that withholds it was seen before now (D28, D21);
  * its pending file then stays as the record of what that run saw (D132), as
  * after a failed check. A placing that fails cannot fail a test any more: its
  * line is printed here and the caller turns the run red (D134).
+ * @param {boolean} [exiting] an explicit exit with code 0 is ending the process: arm what is owed first (D179)
  * @returns {boolean} true when a placing failed
  */
-function placeAtEnd() {
+function placeAtEnd(exiting = false) {
   if (placedAtEnd) return false;
   placedAtEnd = true;
   let failed = false;
+  for (const o of exiting ? owedAtExit : []) {
+    try { o.arm(); } catch (e) {
+      failed = true;
+      console.error(`gherkin-node-test: ${refusalText('manifest-placing-failed', { file: o.manifestPath, from: o.from }, placingFailure(e))}`);
+    }
+  }
   for (const p of placingsAtEnd) {
     manifestsPending.delete(p.manifestPath);
     // No line is printed for a manifest withheld here: a refusal has its own
@@ -1400,14 +1594,16 @@ function placeAtEnd() {
     // Fix round after the first review (F7): the line printed here could not
     // be reached and was removed.
     if (p.withheld()) continue;
+    // D185, asked last: its pending file stays, as after any failed check (D132).
+    if (p.red()) continue;
     try {
       // The pending name changed hands between the last outcome and now.
       if (pendingState(p.m) === 'foreign') {
         failed = true;
-        console.error(`gherkin-node-test: ${refusalText('foreign-pending-file', featurePlace(pendingPath(p.m)), null)}`);
+        console.error(`gherkin-node-test: ${refusalText('foreign-pending-file', { file: pendingPath(p.m), from: p.from }, null)}`);
         continue;
       }
-      placeFromPending(p.m, p.text, p.runId);
+      placeFromPending(p.m, p.text, p.runId, { file: p.manifestPath, from: p.from });
     } catch (e) {
       // DECIDED IN THE BUILD (unit 9b): an error of the file system at the end
       // has no name of its own (the 0.12.1 write failure was the raw error
@@ -1415,8 +1611,8 @@ function placeAtEnd() {
       // why, in the frame's prefix. Named in unit 20 (D166).
       failed = true;
       // D166: named `manifest-placing-failed`, through the frame's text builder.
-      console.error(`gherkin-node-test: ${refusalText('manifest-placing-failed', featurePlace(p.manifestPath),
-        { reason: failureFirstLine(e) })}`);
+      // D194: the line names the manifest as it was asked for, a linked one too; the reason carries the real path.
+      console.error(`gherkin-node-test: ${refusalText('manifest-placing-failed', { file: p.manifestPath, from: p.from }, placingFailure(e))}`);
     }
   }
   return failed;
@@ -1446,9 +1642,9 @@ function failureFirstLine(x) {
   return 'a value that cannot be shown as text';
 }
 
-/** @param {{ error: string, scenario: string | null }} seen @param {string | null} manifest */
+/** @param {{ error: string, scenario: string | null }} seen @param {Place | null} manifest */
 function outsideLine(seen, manifest) {
-  const shown = manifest === null ? null : path.relative(process.cwd(), path.resolve(manifest)).split(path.sep).join('/');
+  const shown = manifest === null ? null : placeText(manifest);
   return `gherkin-node-test: ${refusalText('failure-outside-step', null,
     { scenario: seen.scenario, error: seen.error, manifest: shown, deno: isDeno })}`;
 }
@@ -1467,9 +1663,9 @@ function seeOutside(x) {
   if (outsideSeen.length > 1) return;
   if (isDeno) denoRedAtUnload();
   if (manifestsPending.size === 0) console.error(outsideLine(seen, null));
-  for (const m of manifestsPending) {
+  for (const [m, from] of manifestsPending) {
     manifestsNamed.add(m);
-    console.error(outsideLine(seen, m));
+    console.error(outsideLine(seen, { file: m, from }));
   }
 }
 
@@ -1527,19 +1723,91 @@ function installOutsideWatch() {
 }
 
 /**
+ * The title of the check that stands for `all-unmet` in the early-exit line (unit 36, D176). NARROWEST CHOICE: a native
+ * call's check runs in an end hook, which has no title of its own; this is the title the same check has under a bound
+ * runner (marked for the owner in the hand-over).
+ */
+const ALL_UNMET_CHECK = 'host needs: some scenario ran';
+/** Set when a native call's end-of-file guard has said `all-unmet` (installFilterGuard). */
+let allUnmetFailed = false;
+/**
+ * D176 (unit 36, first review F4): the checks of the runner's own that no recorder holds (a fault of the feature
+ * folder, a second runFeatures call in a file, one manifest path for two calls, `only` without the reporter): the title
+ * of the first that failed, and how many of a call whose selection this process shows have not run.
+ * @type {string | null}
+ */
+let looseCheckFailed = null;
+let looseChecksPending = 0;
+/**
+ * D186 (unit 36, first review F1): the faults of a feature folder on the runtime's own runner. On record as a refusal
+ * is (armRefusalGuards), and kept apart from refusalsRaised, which also withholds manifests.
+ * @type {{ err: Error, shown: boolean, owner: null }[]}
+ */
+const folderFaults = [];
+
+/**
+ * Register a check of the runner's own that does nothing but fail. The exit judge reads it, on a bound runner too
+ * (D176, D178): it has failed, or it has not run. On plain Bun no bound call is judged (declared).
+ * @param {typeof registerTest} register @param {boolean} native @param {string} title @param {string} message
+ * @param {() => void} [onRun]
+ */
+function registerFailingCheck(register, native, title, message, onRun) {
+  const watched = !inWorkerThread;
+  const shown = watched && (isBun || isDeno || nodeShowsItsSelection());
+  if (shown) looseChecksPending += 1;
+  let ran = false;
+  register(title, {}, () => {
+    if (shown && !ran) looseChecksPending -= 1;
+    ran = true;
+    if (watched) looseCheckFailed ??= title;
+    onRun?.();
+    throw new Error(message);
+  });
+  // As for a call's own record: on Bun a bound call is judged only in a run the check started.
+  if (watched && (native || !isBun || bunCheckRun().accepted !== null)) installExitJudge();
+}
+
+/**
  * D18: print the one early-exit line when a scenario is running, or one has
  * failed; true when it printed. The caller has seen the success code.
- * @returns {boolean}
+ * `said`: a line that makes this run red was printed already (a refusal no test showed, a failure outside a step, pending
+ * timers): then what the calls know adds no second one (D61; unit 33, fix round, F7). D18's are printed as before.
+ * D175, D176, D178 (units 33, 36): with nothing on the judge's own marker, an explicit exit (`explicit`) is judged by
+ * what each call of this process knows of itself (callStates), in this order, one line per exit (D61):
+ *  - a scenario running or failed (D18): a call through a bound runner says it here, since exitWatch watches only the
+ *    scenarios of the runtime's own runner (nor on Bun those of a call the check claims). In a selected run too.
+ *  - a check of the runner's own that failed, in a selected run too.
+ *  - a scenario without an outcome, or a check that has not run: only where the run is whole and the runner can tell
+ *    (runIsSelected, filterIsReadable, and the call's own `shown`: nodeShowsItsSelection).
+ * A natural end is judged for none of them (D178).
+ * Only the `early-exit` line: the scenarios left unrun are not named as skipped by the test file (NARROWEST CHOICE of
+ * unit 33, its question 2).
+ * @param {boolean} [said] @param {boolean} [explicit]
+ * @returns {'watched' | 'cut' | null} whose words were printed: D18's marker, or the record of a call; null: no line
  */
-function announceEarlyExit() {
+function announceEarlyExit(said = false, explicit = explicitExit) {
   // The scenario that started last: one that timed out leaves its marker behind (its
   // promise never settles, so its finally never runs), and the one running now is later
   // (second read, 6.2).
   const scenario = exitWatch.running[exitWatch.running.length - 1] ?? exitWatch.failed;
-  if (scenario === null || scenario === undefined) return false;
-  console.error(`gherkin-node-test: ${refusalText('early-exit', null,
-    { scenario, when: exitWatch.running.length > 0 ? 'running' : 'failed' })}`);
-  return true;
+  if (scenario !== null && scenario !== undefined) {
+    console.error(`gherkin-node-test: ${refusalText('early-exit', null,
+      { scenario, when: exitWatch.running.length > 0 ? 'running' : 'failed' })}`);
+    return 'watched';
+  }
+  if (said || !explicit) return null;
+  const calls = [...callStates].map((state) => state());
+  const running = calls.find((s) => s.running !== null)?.running ?? null;
+  const failed = calls.find((s) => s.failed !== null)?.failed ?? null;
+  const check = calls.find((s) => s.failedCheck !== null)?.failedCheck ?? looseCheckFailed
+    ?? (allUnmetFailed ? ALL_UNMET_CHECK : null);
+  const whole = !runIsSelected() && filterIsReadable();
+  const cut = whole ? calls.filter((s) => s.shown) : [];
+  const when = running !== null ? 'running' : failed !== null ? 'failed' : check !== null ? 'failed-check'
+    : cut.some((s) => s.unrun) ? 'unrun' : cut.some((s) => s.unchecked) || (whole && looseChecksPending > 0) ? 'unchecked' : null;
+  if (when === null) return null;
+  console.error(`gherkin-node-test: ${refusalText('early-exit', null, { scenario: running ?? failed, check, when })}`);
+  return 'cut';
 }
 
 /**
@@ -1568,31 +1836,73 @@ function installExitJudge() {
   if (exitJudgeInstalled || /** @type {any} */ (globalThis).__vitest_worker__) return;
   exitJudgeInstalled = true;
   let listenerRan = false;
+  // Second review, F1: set while the judge runs because an exit listener registered before it called process.exit.
+  let byEarlierListener = false;
   // First review, F2: an explicit exit leaves scenarios unrun, which is not a skip by the test file.
   const realProcessExit = process.exit;
+  process.prependListener('exit', markExiting);
   process.exit = /** @type {typeof process.exit} */ (function exit(/** @type {any[]} */ ...args) {
     // Second read, 1.5: `node --test --test-force-exit` ends the child by calling this very function from inside its own
     // test runner (the direct caller is a node:internal/test_runner frame). That is the run ending, not a cut short.
     const caller = String(new Error().stack).split('\n')[2] ?? '';
+    // Unit 33, fix round (F8): an exit never comes back from this call. Where it does (the test file replaced the function
+    // before the runner's first call) nothing ended, and the mark is taken back.
+    // Unit 37 (E5): called by an exit listener that runs before the judge (one registered before the runner), this call
+    // would end the process with no judge and no manifest: the judge runs here first, on the code this call asks for.
+    // Second review, F1: it is an explicit exit, and the judge's early-exit line is told so: a check of the runner's own
+    // that failed, or a bound call's scenario, is asked of an explicit exit only (D176, D178).
+    if (exiting && !listenerRan && !isDeno) {
+      if (args[0] !== undefined) process.exitCode = args[0];
+      byEarlierListener = true;
+      try { exitJudge?.(Number(process.exitCode ?? 0)); } finally { byEarlierListener = false; }
+      args = [process.exitCode];
+    }
+    const before = explicitExit;
     if (!/node:internal\/test_runner\//.test(caller)) explicitExit = true;
-    return /** @type {any} */ (realProcessExit).apply(this, args);
+    try { return /** @type {any} */ (realProcessExit).apply(this, args); } finally { explicitExit = before; }
   });
+  // Unit 33: `import { exit } from 'node:process'` sees the wrapper too (Node; as the timer wrappers do, unit 10).
+  try { require('node:module').syncBuiltinESMExports(); } catch { /* a runtime without it */ }
   // A refusal that leaves the test file uncaught is printed by the runtime,
   // and Node's test harness then ends the process without an 'exit' event,
   // so this guard does not print it a second time there. Bun gives no such
   // signal: its guard line is printed beside Bun's own.
-  process.on('exit', (given) => {
+  process.on('exit', exitJudge = (given) => {
+    // Unit 37, closing step: an event emitted by hand is not the end of the process, so nothing is judged there
+    // (`process._exiting`, the runtime's own undocumented mark: see markExiting). `exiting` holds what the first exit
+    // listener saw in a real end, before a later listener could write the property; after an event emitted by hand it is
+    // `false`. A getter on the property that always answers `false` still switches the judge off (DECLARED LIMIT).
+    if (/** @type {any} */ (ownProcess)._exiting === false && !exiting) return;
+    // Unit 37 (E5): put back, and restored by the test file too, it would judge twice and print its lines twice.
+    if (listenerRan) return;
     listenerRan = true;
+    // Unit 37 (first review, F1): an event the test file emitted by hand is not the end of the process. No microtask runs
+    // in a real exit, so both marks stand there; after a hand-made event they are taken back.
+    ownQueueMicrotask(() => { listenerRan = false; exiting = false; });
     // The code as it stands now: a listener registered BEFORE this one (a
     // definer's, a step file's top level) may have reset it already; D19's
     // limit names only code that runs later.
     // On Node a code that is not set now is 0 for Node too, whatever the exit was
     // given: a listener before this one cleared it (second read, 4A).
     const code = process.exitCode === undefined ? (isDeno || isBun ? given : 0) : Number(process.exitCode);
-    const open = isDeno ? [] : refusalsRaised.filter((e) => !e.shown);
+    const open = isDeno ? [] : [...refusalsRaised, ...folderFaults].filter((e) => !e.shown);
     for (const e of open) console.error(`gherkin-node-test: ${e.err.message}`);
     let red = open.length > 0;
-    if (code === 0 && announceEarlyExit()) red = true;
+    const early = code === 0 ? announceEarlyExit(red || outsideSeen.length > 0 || timersPendingSeen, explicitExit || byEarlierListener) : null;
+    if (early !== null) red = true;
+    // D184 (unit 36): a selection in which no scenario ran, ended with 0 before its guard (itself an end hook) spoke:
+    // each guard judges and prints the line of a natural end. Only after an exit call (judging at every end turned an
+    // honest natural end red), and only where no call of this process ran a scenario (Bun runs every file in one).
+    if (code === 0 && explicitExit && [...selectionGuards].every((g) => g.probe.invoked === 0)) {
+      for (const g of selectionGuards) {
+        // One line for one exit (D61): none beside a line already printed, or a second time for a guard that spoke.
+        const said = g.probe.judged || red || outsideSeen.length > 0 || timersPendingSeen;
+        const line = g.check();
+        if (line === null) continue;
+        if (!said) console.error(line);
+        red = true;
+      }
+    }
     // Unit 8's open point, closed (unit 9): a failure seen outside a step is a
     // failure of the run; its line was printed when it was seen. On Deno this
     // line and its twin in the Deno.exit wrapper below back each other: a
@@ -1604,12 +1914,18 @@ function installExitJudge() {
     // Unit 10: judged at the end of the test file (armTimerJudge); its line is printed.
     // Second read, 3.3: a host end hook that ends the process first never
     // reaches that moment: what is still pending is judged here.
-    judgeAtExit();
+    // Unit 33: on Bun a call through a bound runner installs this listener for the exit alone (createManifestWriter); its
+    // timers stay unjudged there, as before (unit 10's limit; Bun 1.4.5 runs an exit listener at a natural end too where the file used `node:test`, unit 39).
+    // Fix round, F7: beside the line of a run that was cut the timers are judged without a line of their own (D61: one for
+    // the run; a timer pending there is no test file that ended with work left), so that they still withhold a manifest.
+    if (!isBun || timerJudgeArmed) judgeAtExit(early !== 'cut');
     if (timersPendingSeen) red = true;
     // D151: the placing at the end, after everything above was judged.
-    if (placeAtEnd()) red = true;
+    if (placeAtEnd(code === 0 && explicitExit)) red = true;
     // D39 (unit 13): a scenario the test file skipped. Judged with the placing: a call with such a scenario never wrote its pending file.
-    if (judgeFileSkips()) red = true;
+    // Second review, F1: not beside the line of a run that an earlier listener cut (D61: one line; the run is red already).
+    // The judge of test-file skips is otherwise left as it was, so that the mend turns no red green.
+    if (!(byEarlierListener && early === 'cut') && judgeFileSkips()) red = true;
     if (red && code === 0) process.exitCode = 1;
   });
   installOutsideWatch();
@@ -1642,7 +1958,8 @@ function installExitJudge() {
       // runs no exit listener and, at code 0, no unload listener either).
       // Unit 10: the pending timers are judged before it, as in the unload listener.
       const timersRed = judgeAtExit();
-      const placingFailed = placeAtEnd();
+      // Unit 36 (D179): a call of Deno.exit is an explicit exit, like process.exit.
+      const placingFailed = placeAtEnd(Number(code ?? D.exitCode ?? 0) === 0);
       // No judgement of test-file skips here: an explicit exit leaves scenarios unrun, which is not a skip (first review, F2, F4).
       // process.exit on Deno runs the listener above and then reaches this
       // function: it was judged there, and a listener that reset the code
@@ -1651,10 +1968,10 @@ function installExitJudge() {
       if (Number(code ?? D.exitCode ?? 0) === 0) {
         // The unload guard of a refusal may sit behind a user hook that ends the
         // process first (second read, 4.1): the recorded refusal is judged here too.
-        const open = refusalsRaised.filter((e) => !e.shown);
+        const open = [...refusalsRaised, ...folderFaults].filter((e) => !e.shown);
         for (const e of open) console.error(`gherkin-node-test: ${e.err.message}`);
         let red = open.length > 0;
-        if (!listenerRan && announceEarlyExit()) red = true;
+        if (!listenerRan && announceEarlyExit(false, true) !== null) red = true;
         // Printed when it was seen (unit 9); backs the exit listener's twin above (F7).
         if (outsideSeen.length > 0) red = true;
         if (placingFailed || timersRed || timersPendingSeen) red = true;
@@ -1675,10 +1992,11 @@ function installExitJudge() {
  * a test file that ended with work pending (3.6). DECIDED IN THE BUILD (unit
  * 10): no turn is waited here, so a timer of 0 ms the last step set and that
  * has not fired yet counts.
+ * @param {boolean} [say] false: withhold the manifests and turn the run red without the line (unit 33, fix round)
  * @returns {boolean} true when a pending timer was judged now
  */
-function judgeAtExit() {
-  return timerState.life.length === 0 && judgeTimers() !== null;
+function judgeAtExit(say = true) {
+  return timerState.life.length === 0 && judgeTimers(say) !== null;
 }
 
 /**
@@ -1735,10 +2053,12 @@ function carryToParent(text) {
 let carriedChannel = null;
 /**
  * The main thread listens for refusals carried from its workers, from the
- * first scenario's life on. Node and Bun: the channel is unref'd and never
- * closed. Deno gives no unref (an open channel keeps the process alive), so
- * there it is closed at the end of the file (closeCarried, in the end hook
- * armTimerJudge registers).
+ * first scenario's life on. The channel is unref'd, so it keeps no process
+ * alive. Unit 37 (E34): Deno's global BroadcastChannel has no unref, and an
+ * open one kept a step that never settles from ever ending; the class of
+ * `node:worker_threads` has it (measured, Deno 2.9.6; an older Deno without it
+ * keeps the hang). On Deno the channel is also closed at the end of the file
+ * (closeCarried, in the end hook armTimerJudge registers).
  */
 function listenForCarried() {
   if (carriedChannel || inWorkerThread || typeof BroadcastChannel !== 'function') return;
@@ -1746,8 +2066,8 @@ function listenForCarried() {
   // Deno: only where the end hook that closes it is registered (a run of
   // Deno's own runner); bindRunner with another runner is not carried to.
   if (isDeno && !timerJudgeArmed) return;
-  const bc = new BroadcastChannel(CARRY_CHANNEL);
-  carriedChannel = bc;
+  const bc = new (isDeno ? NodeBroadcastChannel : BroadcastChannel)(CARRY_CHANNEL);
+  carriedChannel = /** @type {any} */ (bc);
   bc.onmessage = (/** @type {MessageEvent} */ ev) => {
     const text = String(ev.data);
     const err = new Error(text);
@@ -2052,6 +2372,10 @@ function placeholderRefs(s) {
   }
 }
 
+/** D195: the plain refusal of a tag line's word, one text in both runners. @param {string} word */
+const notATag = (word) => `the word ${word} on this tag line is not a tag \u2014 a line that begins with @ holds only tags, `
+  + 'each with its own @; begin a line of prose with another word';
+
 /**
  * @param {string} text     raw .feature file contents
  * @param {string} [filename] used only to prefix error messages
@@ -2222,7 +2546,9 @@ function parseFeature(text, filename = '<feature>') {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
     if (line.startsWith('@')) {
-      const tags = line.split(/\s+/);
+      // D195: a tag line holds only tags. A `#` that begins a word begins a comment, to the end of the line; one inside
+      // a tag stays part of it.
+      const tags = line.split(/\s#/, 1)[0].trim().split(/\s+/);
       for (const t of tags) {
         // A near-miss of a semantic tag (@Skip, @SKIP, @Only…) would be
         // silently inert — @Skip would run a scenario meant to be skipped,
@@ -2241,6 +2567,9 @@ function parseFeature(text, filename = '<feature>') {
         throw new GherkinSyntaxError(`${filename}:${lineNo}: error[near-miss-need-tag]: ${m}`,
           lineNo, 'near-miss-need-tag', undefined, near);
       }
+      // D195: a word with no @ is no tag. Prose that begins with a tag would park the scenario below it, green.
+      const word = tags.find((t) => !t.startsWith('@'));
+      if (word !== undefined) fail(lineNo, notATag(word));
       for (const t of tags) tagLines.push({ tag: t, line: lineNo });
       pendingTags.push(...tags);
       continue;
@@ -3644,7 +3973,9 @@ function signatureOfSource(src) {
   // A class is not one of D11's three kinds; its source can be read, but a
   // step cannot call it and its source holds no parameter list of a function
   // (decided in the build, unit 3: refused, named as a class).
-  if (/^class\b/.test(src)) return { unreadable: 'a class' };
+  // Unit 37 (E36): a method may be NAMED `class` (`{ class(w) {} }`), so the word
+  // alone does not say a class: a bracket after it says a method.
+  if (/^class(?=[\s{/])(?!\s*\()/.test(src)) return { unreadable: 'a class' };
   const params = parameterTexts(src);
   if (!params) return { unreadable: 'a function whose source cannot be read' };
   let rest = false;
@@ -4602,19 +4933,22 @@ function fileHead(file) {
  * pending file (its run id), or something that is not the runner's ('foreign'):
  * a file without the mark line of part A5, a folder, a link (never followed),
  * or anything else. Only a regular file carrying the mark is the runner's.
- * @param {string} manifestPath @returns {null | 'foreign' | { run: string }}
+ * @param {string} manifestPath
+ * @param {<T>(call: () => T) => T} [held] how each of its two calls meets a held file; the removal, which has its
+ *   own bound, looks with one try
+ * @returns {null | 'foreign' | { run: string }}
  */
-function pendingState(manifestPath) {
+function pendingState(manifestPath, held = retryHeld) {
   const p = pendingPath(manifestPath);
   /** @type {fs.Stats} */
   let st;
-  try { st = fs.lstatSync(p); } catch (e) {
+  try { st = held(() => fs.lstatSync(p)); } catch (e) {
     if (/** @type {any} */ (e)?.code === 'ENOENT') return null;
     throw e;
   }
   if (!st.isFile()) return 'foreign';
   let head;
-  try { head = fileHead(p); } catch (e) {
+  try { head = held(() => fileHead(p)); } catch (e) {
     // Another run removed its pending file between the lstat and the open (two
     // runs at once): there is none now.
     if (/** @type {any} */ (e)?.code === 'ENOENT') return null;
@@ -4627,20 +4961,41 @@ function pendingState(manifestPath) {
 /**
  * D132: refuse a run whose manifest's pending name holds a file that is not
  * the runner's. The refusal names the file and touches nothing.
- * @param {string} manifestPath
+ * @param {string} manifestPath @param {string} [from] the folder of the runFeatures call (D193)
  */
-function refuseForeignPending(manifestPath) {
-  if (pendingState(manifestPath) === 'foreign') refuse('foreign-pending-file', featurePlace(pendingPath(manifestPath)), null);
+function refuseForeignPending(manifestPath, from) {
+  if (pendingState(manifestPath) === 'foreign') refuse('foreign-pending-file', { file: pendingPath(manifestPath), from }, null);
 }
 
 /**
- * Clear the transient files an earlier run of this manifest left (D91, D132):
+ * D172: a short-lived file of an earlier run is cleared only when it is more than this old, since a younger one may
+ * belong to another run that is placing at this moment. The age is the distance between the file's modified time and
+ * the clock, so that a file dated far ahead of the clock counts as old too. One number, no option.
+ */
+const LEFTOVER_AGE_MS = 60000;
+
+// Two readings of the clock, both taken when the runner loads, as the real timers are: a step that fakes the date
+// (and leaves it) must not open the gate on another run's file. `Date.now` kept here is still moved by Bun's
+// setSystemTime, which `performance` is not. A file is old only when both readings say so. LIMIT: Bun's
+// jest.useFakeTimers, left in place and moved more than 60 s, moves both.
+const wallNow = Date.now;
+const steadyNow = ((now, origin) => () => origin + now())(performance.now.bind(performance), performance.timeOrigin);
+
+/** @param {number} mtimeMs @param {number} wall @param {number} steady the two readings */
+function isOldLeftover(mtimeMs, wall, steady) {
+  return Math.min(Math.abs(wall - mtimeMs), Math.abs(steady - mtimeMs)) > LEFTOVER_AGE_MS;
+}
+
+/**
+ * Clear the transient files an earlier run of this manifest left (D91, D132, D172):
  * a name that is the pending file's name, a dot and a run id, holding a
  * regular file whose bytes are empty or begin as the runner's transient files
  * begin. Any other file, the pending file itself included, is left as it is.
  * DECIDED IN THE BUILD: what counts as the runner's own leftover (part B2,
  * question 5): the name and the first bytes together, so that a file the
  * runner cut short while writing it is still recognised.
+ * On Windows a candidate another program holds (the codes of D173) is left for
+ * a later run: no retry, no red.
  * @param {string} manifestPath
  */
 function clearLeftovers(manifestPath) {
@@ -4651,28 +5006,35 @@ function clearLeftovers(manifestPath) {
     if (!own.test(name)) continue;
     const file = path.join(dir, name);
     try {
-      if (!fs.lstatSync(file).isFile()) continue;
+      const st = fs.lstatSync(file);
+      if (!st.isFile() || !isOldLeftover(st.mtimeMs, wallNow(), steadyNow())) continue;
       const head = fileHead(file).slice(0, TRANSIENT_HEAD.length);
       if (TRANSIENT_HEAD.startsWith(head)) fs.unlinkSync(file);
     } catch (e) {
-      // Another run cleared it first (two runs at once).
-      if (/** @type {any} */ (e)?.code !== 'ENOENT') throw e;
+      // Another run cleared it first (two runs at once), or (D173, Windows) something holds it now.
+      if (/** @type {any} */ (e)?.code !== 'ENOENT' && !isHeldByAnother(e)) throw e;
     }
   }
 }
 
 /**
- * Unit 31 (owner's ruling of 2026-12-11, D171). On Windows a rename onto a name fails with EPERM, EBUSY or
- * EACCES while another process holds the target open or replaces it in the same instant, so a correct run
- * could end red because another run ended at the same moment. The rename that places a file is tried again
- * for a bounded time, with a doubling wait. DECIDED IN THE BUILD, for the owner's review: the bound is
- * about 2 s in all and the first wait 10 ms (the convention, graceful-fs, waits up to 60 s; a runner that is
- * ending should not hang that long). Only where the platform is win32: elsewhere these codes mean a true
- * permission fault and a retry only delays a loud error. Any other code is thrown at once everywhere.
+ * Unit 31 and 32 (D171, amended by D173). On Windows a call on a file that two runs of one project share fails with
+ * EPERM, EBUSY or EACCES while another process holds it or replaces it in the same instant, so a correct run could
+ * end red because another run ended at the same moment. Such a call (the rename that places a file, the removal of a
+ * run's own pending file, the look at the pending file and at the manifest's real place) is tried again for a bounded
+ * time, with a doubling wait; each call has its own bound. DECIDED IN THE BUILD, for the owner's review: the bound is
+ * about 2 s of waiting and the first wait 10 ms (the convention, graceful-fs, waits up to 60 s; a runner that is
+ * ending should not hang that long). Only where the platform is win32: elsewhere these codes mean a true permission
+ * fault and a retry only delays a loud error. Any other code is thrown at once everywhere.
  */
-const RENAME_RETRY_CODES = Object.freeze(['EPERM', 'EBUSY', 'EACCES']);
-const RENAME_RETRY_FIRST_WAIT_MS = 10;
-const RENAME_RETRY_BOUND_MS = 2000;
+const HELD_CODES = Object.freeze(['EPERM', 'EBUSY', 'EACCES']);
+const HELD_FIRST_WAIT_MS = 10;
+const HELD_BOUND_MS = 2000;
+
+/** Is this Windows' answer for a file another process holds? @param {unknown} e */
+function isHeldByAnother(e) {
+  return process.platform === 'win32' && HELD_CODES.includes(/** @type {any} */ (e)?.code);
+}
 
 /** A wait that blocks this thread and spins nothing: the placing runs when the process ends. @param {number} ms */
 function sleepSync(ms) {
@@ -4680,34 +5042,55 @@ function sleepSync(ms) {
 }
 
 /**
- * The one rename of a file written whole onto its final name. When the time is spent the last error is thrown.
- * @param {string} from @param {string} to
+ * One call on a shared file, tried again while it is held. When the time is spent the last error is thrown.
+ * @template T @param {() => T} call @returns {T}
  */
-function renameWhole(from, to) {
-  // A monotonic clock: the wall clock can step back (a time correction) and would lengthen the wait.
-  const began = performance.now();
-  let wait = RENAME_RETRY_FIRST_WAIT_MS;
+function retryHeld(call) {
+  // The bound is the sum of the waits asked for, read on no clock: the wall clock can step back, and a step's fake
+  // timers can stop `performance.now` too, and the wait then had no end.
+  let waited = 0;
+  let wait = HELD_FIRST_WAIT_MS;
   for (;;) {
     try {
-      fs.renameSync(from, to);
-      return;
+      return call();
     } catch (e) {
-      const left = RENAME_RETRY_BOUND_MS - (performance.now() - began);
-      if (process.platform !== 'win32' || !RENAME_RETRY_CODES.includes(/** @type {any} */ (e)?.code) || left <= 0) throw e;
+      const left = HELD_BOUND_MS - waited;
+      if (!isHeldByAnother(e) || left <= 0) throw e;
       sleepSync(Math.min(wait, left));
+      waited += Math.min(wait, left);
       wait *= 2;
     }
   }
 }
 
+/** The one rename of a file written whole onto its final name. @param {string} from @param {string} to */
+function renameWhole(from, to) {
+  retryHeld(() => fs.renameSync(from, to));
+}
+
 /**
  * Write `text` whole under the run's transient name and rename it over
- * `target`. The transient file is removed when the write or the rename fails.
+ * `target`. The transient file is removed when the write or the rename fails;
+ * where the rename and that removal both fail, the rename's error is thrown.
  * @param {string} target @param {string} text @param {string} transient
+ * @param {boolean} [look] read the transient file back: it must hold `text`
  */
-function writeWhole(target, text, transient) {
+function writeWhole(target, text, transient, look = false) {
   try {
     fs.writeFileSync(transient, text, { flag: 'wx' });
+    // Unit 37 (E10): a step that replaced the file functions and left them made a placing that wrote nothing look done.
+    // Asked for the manifest itself only (first review, fix round): the pending record is written inside the last test,
+    // where a fake that an end hook takes away again is still on, and the manifest is written afresh after it.
+    if (look) {
+      // Two reasons (closing steps): a read that fails keeps the file system's code, since a step's writers that write
+      // nothing and another program that removed the file look alike. The words are open until the final release.
+      let held;
+      try { held = ownReadFile(transient, 'utf8'); } catch (e) {
+        const why = /** @type {any} */ (e)?.code ?? /** @type {any} */ (e)?.message;
+        throw new Error(`the file that was written could not be read back (${why}); a step may have replaced a function of fs, or another program removed the file`);
+      }
+      if (held !== text) throw new Error('the file does not hold what was written; a step may have replaced a function of fs');
+    }
   } catch (e) {
     // EEXIST: the name holds a file this call did not create (the caller
     // chose the run id): it is not ours to remove (second read, claim 11).
@@ -4717,7 +5100,9 @@ function writeWhole(target, text, transient) {
   try {
     renameWhole(transient, target);
   } catch (e) {
-    fs.rmSync(transient, { force: true });
+    // D173: the rename's error is the one raised. A short-lived file that cannot be removed either stays, and a later
+    // run clears it (D172). NARROWEST, for review: the clean-up after a failed write, above, is as it was.
+    try { fs.rmSync(transient, { force: true }); } catch { /* the rename's error says what is wrong */ }
     throw e;
   }
 }
@@ -4729,24 +5114,58 @@ function writeWhole(target, text, transient) {
  * transient files then sit beside the target, so the rename never crosses a
  * file system. A link whose target is not there yet is followed too, as that
  * straight write followed it: the manifest is placed where the link points
- * (fix round after the first review, its F4).
+ * (fix round after the first review, its F4). D173: following the link is part
+ * of the look at the real place, so each call here is tried again while held.
  * @param {string} manifestPath
  * @returns {string}
  */
 function realManifestPath(manifestPath) {
   const m = path.resolve(manifestPath);
   try {
-    if (!fs.lstatSync(m).isSymbolicLink()) return m;
+    if (!retryHeld(() => fs.lstatSync(m)).isSymbolicLink()) return m;
   } catch (e) {
     if (/** @type {any} */ (e)?.code === 'ENOENT') return m;
     throw e;
   }
-  try { return fs.realpathSync(m); } catch (e) {
+  try { return retryHeld(() => fs.realpathSync(m)); } catch (e) {
     if (/** @type {any} */ (e)?.code !== 'ENOENT') throw e;
   }
   // A dangling link: its target, read as the system reads a relative target
   // (from the link's own folder); a chain of links is followed the same way.
-  return realManifestPath(path.resolve(fs.realpathSync(path.dirname(m)), fs.readlinkSync(m)));
+  const folder = retryHeld(() => fs.realpathSync(path.dirname(m)));
+  return realManifestPath(path.resolve(folder, retryHeld(() => fs.readlinkSync(m))));
+}
+
+/**
+ * The error of a manifest that could not be written or placed, under its name. `refusal`: the vitest reporter prints
+ * such a message as it is. Neither property is enumerable, so that no runtime prints it beside the message.
+ * @param {Place} at how the line names the manifest @param {{ reason: string, placed?: boolean }} detail
+ */
+function placingError(at, detail) {
+  return Object.defineProperties(new Error(refusalText('manifest-placing-failed', at, detail)),
+    { refusal: { value: true }, placingDetail: { value: detail } });
+}
+
+/**
+ * D194: the last test of a call failed by itself and the manifest could not be written: the test's own failure keeps
+ * its report, so the line of the placing is printed beside it, not thrown. NARROWEST CHOICE: only a failed placing
+ * (it carries `placingDetail`) is printed; any other error dropped here stays dropped (see the hand-over of unit 35).
+ * @param {unknown} e
+ */
+function sayPlacingBeside(e) {
+  if (/** @type {any} */ (e)?.placingDetail) console.error(`gherkin-node-test: ${/** @type {Error} */ (e).message}`);
+}
+
+/**
+ * D194: a step of the placing made while the run is on. What the file system throws is raised under the name; a
+ * refusal, or an error that has the name already, is passed on as it is.
+ * @template T @param {Place} at @param {() => T} step @returns {T}
+ */
+function namedPlacing(at, step) {
+  try { return step(); } catch (e) {
+    if (e instanceof Error && (refusalNames.has(e) || /** @type {any} */ (e).refusal)) throw e;
+    throw placingError(at, placingFailure(e));
+  }
 }
 
 /**
@@ -4762,19 +5181,55 @@ function writePending(m, text, runId, onForeign) {
 }
 
 /**
- * Steps 2 and 3: the manifest's bytes moved into the real place, then this
- * run's pending file removed.
- * @param {string} m the real place @param {string} text @param {string} runId
+ * Remove the pending file if it still carries this run's id; another run's is left to that run. D173: on Windows the
+ * removal is tried again while the file is held. The first look has its own bounds, so that a held look does not
+ * spend the removal's. The look is made again at each try of the removal (a held file there is a refused try), so
+ * that a pending file a later run put there during a wait is not the one removed. The look and the unlink are two
+ * steps: a rename that falls between them is not seen. What is thrown says in `unseen` whether it was a look that
+ * failed, or the removal (D194).
+ * @param {string} m the real place @param {string} runId
  */
-function placeFromPending(m, text, runId) {
-  writeWhole(m, text, `${pendingPath(m)}.${runId}`);
-  const left = pendingState(m);
-  if (left !== null && left !== 'foreign' && left.run === runId) {
-    try { fs.unlinkSync(pendingPath(m)); } catch (e) {
-      // Another run replaced and removed it in between (two runs at once).
-      if (/** @type {any} */ (e)?.code !== 'ENOENT') throw e;
-    }
+function removeOwnPending(m, runId) {
+  /** @param {ReturnType<typeof pendingState>} s */
+  const own = (s) => s !== null && s !== 'foreign' && s.run === runId;
+  let looked = false;
+  try {
+    if (!own(pendingState(m))) return;
+    retryHeld(() => {
+      looked = false;
+      const mine = own(pendingState(m, (call) => call()));
+      looked = true;
+      if (mine) fs.unlinkSync(pendingPath(m));
+    });
+  } catch (e) {
+    // Another run replaced and removed it in between (two runs at once).
+    if (/** @type {any} */ (e)?.code !== 'ENOENT') throw Object.assign(/** @type {Error} */ (e), { unseen: !looked });
   }
+}
+
+/**
+ * Steps 2 and 3: the manifest's bytes moved into the real place, then this
+ * run's pending file removed. D173: a failure after the move says so (the
+ * manifest is placed), under `manifest-placing-failed`: the thrown error's
+ * message is that line, and `placingFailure` gives a caller that prints its own
+ * place the parts of it.
+ * @param {string} m the real place @param {string} text @param {string} runId
+ * @param {Place} [at] how a line names the manifest
+ */
+function placeFromPending(m, text, runId, at = featurePlace(m)) {
+  writeWhole(m, text, `${pendingPath(m)}.${runId}`, true);
+  try {
+    removeOwnPending(m, runId);
+  } catch (e) {
+    // D193, D194: the pending file is named where it stands (beside the file a link leads to), from the folder of the call.
+    const prefix = /** @type {any} */ (e)?.unseen ? PENDING_CANNOT_LOOK : PENDING_CANNOT_REMOVE;
+    throw placingError(at, { reason: `${prefix}${placeText({ file: pendingPath(m), from: at.from })}: ${failureFirstLine(e)}`, placed: true });
+  }
+}
+
+/** The detail of `manifest-placing-failed` for what a placing threw. @param {unknown} e @returns {{ reason: string, placed?: boolean }} */
+function placingFailure(e) {
+  return /** @type {any} */ (e)?.placingDetail ?? { reason: failureFirstLine(e) };
 }
 
 /**
@@ -4785,12 +5240,17 @@ function placeFromPending(m, text, runId) {
  * @param {string} manifestPath @param {string} text a manifestText
  * @param {(m: string) => void} [onForeign] refuses, by throwing; the default
  *   raises the named refusal through the frame
+ * @param {() => boolean} [withhold] asked when the pending file is written; true: it stays, and nothing is moved in
+ * @param {string} [from] the folder of the runFeatures call (D193)
  */
-function placeManifest(manifestPath, text, onForeign = refuseForeignPending) {
-  const m = realManifestPath(manifestPath);
-  const runId = crypto.randomUUID();
-  writePending(m, text, runId, onForeign);
-  placeFromPending(m, text, runId);
+function placeManifest(manifestPath, text, onForeign = refuseForeignPending, withhold = () => false, from = undefined) {
+  const at = { file: path.resolve(manifestPath), from };
+  namedPlacing(at, () => {
+    const m = realManifestPath(manifestPath);
+    const runId = crypto.randomUUID();
+    writePending(m, text, runId, onForeign);
+    if (!withhold()) placeFromPending(m, text, runId, at);
+  });
 }
 
 // --- The Bun check, as the runner sees it (D82, D130, D131; unit 11) ---------
@@ -4944,7 +5404,9 @@ function writeRunRecord(file, body) {
  * rows instead of the file being written — the reporter merges the shards'
  * rows and writes the one account.
  * @param {string} manifestPath null (cast at the one call that passes it, D162: a call that asked for no manifest) makes the writer a judge that writes nothing
- * @param {(rows: { file: string, title: string, status: ManifestStatus }[]) => void} [sink]
+ * @param {(rows: { file: string, title: string, status: ManifestStatus }[], red: boolean, allUnmet: boolean) => void} [sink]
+ *   `red`: a check of the call failed (D185): the reporter judges the manifest by it. `allUnmet`: nothing runnable is
+ *   registered and a scenario is unmet (D165)
  * @param {(wrapped: string[], recorded: string[]) => void} [onProgress] called at the end
  *   of registration and after every recorded outcome: which scenario tests the
  *   writer wraps and which of them have an outcome (a shard writes this as an
@@ -4970,8 +5432,16 @@ function writeRunRecord(file, body) {
  * @param {(() => void) | null} [onFileSkip] second read of unit 13b, 3.1: on Bun, through the check, a call that asked for no
  *   manifest (so it has no claim) tells the check, when its test file skipped scenarios, so that its failing end hook is
  *   not read as stray work of another file
+ * @param {string} folder the call's feature folder, resolved at the call (D174): where every feature file the writer
+ *   is told of lies, so that no row or place is resolved later against a working folder a step changed
+ * @param {string} from the working folder of the runFeatures call, which every line that names the manifest prints
+ *   from (D193)
  */
-function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFile, owners, bun = null, onFileSkip = null) {
+function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFile, owners, bun = null, onFileSkip = null, folder = '.', from = '.') {
+  /** The manifest, as it was asked for; used only where the call asked for one. @type {Place} */
+  const asked = { file: manifestPath, from };
+  /** @param {string} m the real place */
+  const onForeign = (m) => refuseForeignPending(m, from);
   /** @type {{ file: string, title: string, status: ManifestStatus }[]} */
   const rows = [];
   let pending = 0;        // wrapped scenario bodies not yet resolved
@@ -5011,6 +5481,12 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
   // showed it (the hand-over of unit 29c goes through every kind).
   /** @param {{ owner: object | null, unowned?: boolean }} e */
   const counts = (e) => !owners || e.unowned === true || (e.owner !== null && owners.has(e.owner));
+  /**
+   * D185: is this call's own account red? A check of the runner's own of this call failed. (A failed scenario has a
+   * `failed` row, and what else turns a run red withholds the manifest by itself.)
+   */
+  const redCheck = () => Object.values(checkOutcomes).includes('failed');
+  const redAlone = (/** @type {Place} */ at) => withheldAsRed(redCheck(), rows.map((r) => r.status), at);
   /** @param {number} from */
   const refusedSince = (from) => refusalsRaised.slice(from).some(counts);
   /** @type {string[]} */
@@ -5021,16 +5497,28 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
   // ended (a process that ends inside one is the early exit, not a skip).
   /** @type {Record<string, { file: string, line: number }>} */
   const scenarioPlaces = {};
+  /** @type {Set<string>} */
   const inflight = new Set();
+  /** @type {string | null} */
+  let firstFailed = null; // test title of the first scenario recorded as failed (unit 33: the words of the early-exit line)
+  // D176 (unit 33, second read): the `all-unmet` check of installFilterGuard is a check of the runner's own that no
+  // count of this recorder holds. NARROWEST CHOICE: it counts until it has run, like the others (marked in the hand-over).
+  let allUnmetPending = () => false;
+  // D165 for a call with a sink, whose manifest the reporter places (unit 35, first review F1).
+  let allUnmet = false;
+  // Unit 36: as callStates' `shown`.
+  let shownHere = false;
   // D162 (unit 13b): a call that asked for no manifest has the same counts and the same judge, and writes nothing: no
   // manifestPath, no pending file, no placing.
   const judgeOnly = manifestPath === null;
   const base = path.dirname(path.resolve(manifestPath ?? '.'));
+  /** @param {string} f a feature file of the call's folder @returns {string} */
+  const found = (f) => path.join(folder, path.basename(f));
   /** @param {string} f */
-  const norm = (f) => path.relative(base, path.resolve(f)).split(path.sep).join('/');
+  const norm = (f) => path.relative(base, found(f)).split(path.sep).join('/');
   // D30: with an end-of-file hook, only the hook opens the placing.
   let atEnd = !endOfFile;
-  if (!sink && !judgeOnly) manifestsPending.add(/** @type {string} */ (manifestPath));
+  if (!sink && !judgeOnly) manifestsPending.set(/** @type {string} */ (manifestPath), from);
   // Unit 10, vitest with the reporter: a pending timer judged at the end of
   // this test file withdraws the part handed over (see partWithdrawals).
   if (sink && onPoison) {
@@ -5097,7 +5585,7 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
     const counted = refusalsRaised.slice(refusalMark).filter(counts);
     if (counted.length === 0 || counted.some((e) => !e.shown)) return;
     if (rows.some((r) => r.status === 'failed') || Object.values(checkOutcomes).includes('failed')) return;
-    const shownPath = path.relative(process.cwd(), path.resolve(/** @type {string} */ (manifestPath))).split(path.sep).join('/');
+    const shownPath = placeText(asked);
     console.error(`gherkin-node-test: the manifest ${shownPath} was withheld: a refusal of this runFeatures call was raised `
       + `during its run, and no failing scenario or check of this call had shown it when the manifest was judged: ${String(counted[0].err.message).split(/\r?\n/)[0]} `
       + 'The run is red: let the test that shows the refusal fail.');
@@ -5114,6 +5602,18 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
   // whose scenarios a stub runs (no scenario of the runtime's own registers).
   if (atExit) installExitJudge();
   if (!sink && !endOfFile) {
+    // D175, D176 (unit 33): what the exit judge reads of this call, from the record above (no second bookkeeping). Not in
+    // a worker thread, whose exit ends the worker and not the run (F9). A call whose selection the runner cannot tell
+    // (fix round, F1) says so (`shown`): it is judged for D18 and a failed check, not for a cut run (unit 36).
+    if (!inWorkerThread) {
+      const shown = isBun || isDeno || nodeShowsItsSelection();
+      shownHere = shown;
+      callStates.add(() => ({ shown, unrun: wrapped.length > recorded.length, unchecked: checks > 0 || allUnmetPending(), running: [...inflight].pop() ?? null, failed: firstFailed,
+        failedCheck: Object.keys(checkOutcomes).find((t) => checkOutcomes[t] === 'failed') ?? null }));
+    }
+    // On Bun the exit judge is otherwise installed only by a scenario of Bun's own runner (runFeature): a call through
+    // a bound runner in a run the check started is judged for an exit too, in a selected run as well (D178).
+    if (isBun && bunCheckRun().accepted !== null) installExitJudge();
     const judge = () => {
       const titles = skippedByFile();
       // On Bun a run the check watches is complete as far as the runner goes: it says it was withheld, so the check
@@ -5122,41 +5622,77 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
       return titles.map((t) => ({ scenario: t, place: scenarioPlaces[t] ? featurePlace(scenarioPlaces[t].file, scenarioPlaces[t].line) : null }));
     };
     if (isBun) {
-      // Bun runs no exit listener at a natural end and runs every test file in one process: each call is judged at the
-      // end of its own file, by a failing end hook (as the filter guard does), the lines printed first.
+      // Bun runs no exit listener at a natural end (unless the file used `node:test`: see bunEndHook) and runs every
+      // test file in one process: each call is judged at the end of its own file, by a failing end hook (as the filter guard does), the lines printed first.
       // THE GATE OF UNIT 13: outside `bun test` (a runner bound in a plain Bun program, as this repository's child runs
       // are) bun:test refuses an end hook ("Cannot use afterAll() outside of the test runner"), and the refusal broke the
       // call at load. There the call is NOT judged for test-file skips, as before this unit: a DECLARED LIMIT, handed to
       // the unit that sends a bound runner's full run on Bun through the check (D164).
       try {
-        // node:test's `after`, through Bun's shim, not bun:test's afterAll: a call made inside a running test (a stub
-        // runner bound in a test, as this repository's in-process tests do) hangs that test under afterAll (see the
-        // refusal frame's end hook).
-        require('node:test').after(() => {
+        bunEndHook(() => {
           if (printFileSkips(judge())) throw new Error('a scenario the test file skipped has no outcome: the run is red (see the gherkin-node-test lines above)');
         });
       } catch { /* not inside `bun test`: see above */ }
-    } else fileSkipJudges.add(judge);
+    } else {
+      fileSkipJudges.add(judge);
+      // Unit 37 (E1): beside a failing `todo` test Node's runner loses the exit code a listener sets, not a hook that
+      // throws. Each call judges its own skips in a hook of its own (one shared hook judged a later block's scenarios).
+      if (!isDeno && process.env.NODE_TEST_CONTEXT) require('node:test').after((/** @type {any} */ t) => {
+        // A call made inside a running test (Node gives its hook that test's context): judged at the exit.
+        if (typeof t?.after === 'function' && t.name !== '<root>') return;
+        // Closing steps: the end of a block, of a hook or of the file in which no scenario of this call has begun says
+        // nothing about a skip (a stub may run them all later, in a test, a later hook or another block): the call is
+        // left to the judgement at the exit. NARROWEST CHOICE, marked for the owner: a call of which EVERY scenario is
+        // skipped by the test file, beside a failing `todo` test, ends 0 with its `untagged-skip` line under
+        // `node --test`, at the file's root as inside a `describe` (as before unit 37). A call of which some scenario
+        // ran and another was skipped stays red.
+        if (recorded.length === 0 && inflight.size === 0) return;
+        if (!printFileSkips(judge())) return;
+        fileSkipJudges.delete(judge);
+        process.exitCode = 1;
+        // Node runs no later end hook of the block or file after one that throws, so an end hook the test file
+        // registered after the call does not run (DECLARED LIMIT, L23). Registering the throw from here, to let them
+        // run, was built and taken back: it turned red runs green.
+        throw new Error('a scenario the test file skipped has no outcome: the run is red (see the gherkin-node-test lines above)');
+      });
+    }
   }
+  // D179 (unit 36): a run that an explicit exit with code 0 ends after its last scenario, before the settling turn
+  // that arms the placing: armed during the exit. Checks still to run: only where the run is known to be whole (a
+  // selected one would not run them, so it places nothing at its natural end either).
+  if (atExit && !judgeOnly) {
+    owedAtExit.add({ manifestPath: /** @type {string} */ (manifestPath), from, arm: () => {
+      if (!registered || pending > 0 || (checks > 0 && !(shownHere && !runIsSelected() && filterIsReadable()))) return;
+      armForExit();
+    } });
+  }
+  let armed = false;
   const armForExit = () => {
+    if (armed) return;
+    armed = true;
     if (poisoned || refusedSince(refusalMark)) return;
     if (outsideSeen.length > 0) {
       // Withheld before anything was written: the line named it when the
       // failure was seen, or names it now (as place() does).
       if (!manifestsNamed.has(manifestPath)) {
         manifestsNamed.add(manifestPath);
-        console.error(outsideLine(outsideSeen[0], manifestPath));
+        console.error(outsideLine(outsideSeen[0], asked));
       }
       return;
     }
-    const m = realManifestPath(manifestPath);
     const runId = crypto.randomUUID();
     const text = manifestText(rows);
-    writePending(m, text, runId, refuseForeignPending);
-    placingsAtEnd.push({ manifestPath, m, text, runId,
+    const m = namedPlacing(asked, () => {
+      const real = realManifestPath(manifestPath);
+      writePending(real, text, runId, onForeign);
+      return real;
+    });
+    placingsAtEnd.push({ manifestPath, from, m, text, runId,
       // Unit 10: a pending timer withholds by its own term (not a refusal of a
       // registry, not a failure outside a step).
-      withheld: () => poisoned || refusedSince(refusalMark) || outsideSeen.length > 0 || timersPendingSeen });
+      withheld: () => poisoned || refusedSince(refusalMark) || outsideSeen.length > 0 || timersPendingSeen,
+      // D185, D176 (unit 36): checks still to run here mean the exit that armed this made the call red.
+      red: () => withheldAsRed(redCheck() || checks > 0, rows.map((r) => r.status), asked) });
   };
   const place = () => {
     // Judged again after the settle: a failure that landed in it counts.
@@ -5165,7 +5701,7 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
     // Unit 10, Bun: the pending timers are judged before Bun's placing, which
     // comes inside the last scenario's test (unit 11 keeps it there); the
     // host's end-of-file hooks run after it (a declared limit, see judgeTimers).
-    if (isBun && !sink && judgeTimers()) process.exitCode = 1;
+    if (isBun && !sink && judgeTimers()) { process.exitCode = 1; keepExitListeners(); }
     // Unit 10, vitest without the reporter: the placing is the end hook (D30),
     // which runs before the runner's judging hook; it judges first.
     if (endOfFile) judgeTimersOrThrow();
@@ -5179,7 +5715,7 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
       // that: the first review's F8, declared in the hand-over, not tested.
       if (!sink && !manifestsNamed.has(manifestPath)) {
         manifestsNamed.add(manifestPath);
-        console.error(outsideLine(outsideSeen[0], manifestPath));
+        console.error(outsideLine(outsideSeen[0], asked));
       }
       return;
     }
@@ -5187,18 +5723,18 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
     // manifestText. Zero rows (unreachable from the public path — an empty
     // directory is refused before a recorder exists) still write the
     // declaration line: whatever this writer writes is an account.
-    if (sink) sink(rows);
+    if (sink) sink(rows, redCheck(), allUnmet);
     else if (bun) {
       // Unit 11: on Bun the check places (D82); without a check that started
       // the run, a full run is red and places nothing (D130, D21).
       if (bun.check.accepted === null) {
-        refuse('no-bun-check', null, { path: placeText({ file: path.resolve(manifestPath) }), set: bun.check.set });
+        refuse('no-bun-check', null, { path: placeText(asked), set: bun.check.set });
       }
       // A run the check was given a name filter or test paths for places
       // nothing and writes nothing (part A6, D134's last clause).
       if (!bunAccepted) return;
       try {
-        writePending(realManifestPath(manifestPath), manifestText(rows), bunAccepted.run, refuseForeignPending);
+        namedPlacing(asked, () => writePending(realManifestPath(manifestPath), manifestText(rows), bunAccepted.run, onForeign));
       } catch (e) {
         bunWithheld();
         throw e;
@@ -5206,12 +5742,12 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
       bunOutcome({ state: 'pending', checks: checkOutcomes, failures: failureMessages });
       manifestsPending.delete(manifestPath);
     } else {
-      placeManifest(manifestPath, manifestText(rows));
+      placeManifest(manifestPath, manifestText(rows), onForeign, () => redAlone(asked), from);
       manifestsPending.delete(manifestPath);
     }
   };
-  /** @returns {Promise<void> | undefined} */
-  const maybeWrite = () => {
+  /** @param {boolean} [failed] the scenario that ended last failed @returns {Promise<void> | undefined} */
+  const maybeWrite = (failed = false) => {
     if (judgeOnly) return undefined;
     if (!registered || pending > 0 || checks > 0 || !atEnd) return undefined;
     // Unit 11: a complete run that is withheld says so to the Bun check.
@@ -5228,6 +5764,9 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
     // On Deno it is needed: the last test waits for it, and a file read the
     // last step left in flight lands inside it; without it deno test ends the
     // file (unload) first and the read lands after the placing (measured).
+    // Unit 37 (E9): on Deno a wrapper that does not return the promise ends the file while the last test still waits
+    // for this turn, and the failure was never raised: a failed last scenario writes its pending file at once.
+    if (isDeno && failed && atExit && !placing) { placing = Promise.resolve(); armForExit(); return undefined; }
     placing ??= settleOneTurn().then(atExit ? armForExit : place);
     return placing;
   };
@@ -5258,7 +5797,7 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
     wrap(file, title, fn, statuses = { ok: 'passed', err: 'failed' }, testTitle = title, line = undefined) {
       pending += 1;
       wrapped.push(testTitle);
-      if (line !== undefined) scenarioPlaces[testTitle] = { file: path.resolve(file), line };
+      if (line !== undefined) scenarioPlaces[testTitle] = { file: found(file), line };
       let invoked = false;
       return async () => {
         if (invoked && judgeOnly) {
@@ -5292,17 +5831,20 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
         } finally {
           inflight.delete(testTitle);
           rows.push({ file: norm(file), title, status: threw ? statuses.err : statuses.ok });
+          if (threw) firstFailed ??= testTitle;
           recorded.push(testTitle);
           pending -= 1;
           onProgress?.(wrapped, recorded);
           try {
-            await maybeWrite();
+            const writing = maybeWrite(threw);
+            if (writing) await writing;
           } catch (e) {
             // The scenario's own failure outranks a write failure — the same
             // precedence executeSteps gives step failures over cleanup
             // errors. A green last scenario still surfaces the write failure
             // loudly, and the next full run stays loud either way.
             if (!threw) throw e;
+            sayPlacingBeside(e); // D194
           }
         }
       };
@@ -5336,7 +5878,7 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
             checks -= 1;
             if (title !== undefined) checkOutcomes[title] = threw ? 'failed' : 'passed';
             // The check's own failure outranks a write failure, as in wrap.
-            try { await maybeWrite(); } catch (e) { if (!threw) throw e; }
+            try { await maybeWrite(); } catch (e) { if (!threw) throw e; sayPlacingBeside(e); } // D194
           }
         }
       };
@@ -5346,9 +5888,13 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
      * `all-unmet`, and a red run places no manifest and leaves an older one as it is (D21): this call writes no pending
      * file and places nothing, and is not judged for test-file skips (nothing could have run). Under the vitest reporter
      * (a sink) the reporter judges the run as a whole (checkAllUnmet) and does the same: a shard's unmet scenarios
-     * beside a shard that runs are not an all-unmet run.
+     * beside a shard that runs are not an all-unmet run. `pendingCheck` (unit 33, D176): has the runner's `all-unmet`
+     * check at the end of the test file still to run? Read by the exit judge.
      */
-    withholdAllUnmet() { if (!sink) poisoned = true; },
+    withholdAllUnmet(/** @type {() => boolean} */ pendingCheck) {
+      if (sink) allUnmet = true;
+      else { poisoned = true; allUnmetPending = pendingCheck; }
+    },
     /** @returns {Record<string, { file: string, line: number }>} where each wrapped scenario is (the reporter's `untagged-skip`) */
     places() { return { ...scenarioPlaces }; },
     /** Every registration has happened; write now if nothing is pending. */
@@ -5441,6 +5987,9 @@ async function inScenarioLife(title, fn, owner = null) {
     try { refuseWorkerStarted(title, owner); } catch { /* on record: see refuse */ }
     throw e;
   } finally {
+    // Unit 37 (E5): a step that called process.removeAllListeners('exit') took the judge and the manifest with it.
+    if (exitJudge && !ownProcess.listeners('exit').includes(exitJudge)) ownProcess.on('exit', exitJudge);
+    if (exitJudge && !ownProcess.listeners('exit').includes(markExiting)) ownProcess.prependListener('exit', markExiting);
     timerState.life.splice(timerState.life.lastIndexOf(title), 1);
     scenarioOwners.splice(scenarioOwners.lastIndexOf(owner), 1);
   }
@@ -5575,9 +6124,10 @@ const vitestWorker = () => /** @type {any} */ (globalThis).__vitest_worker__;
  * vitest, where the caller throws it from the end hook. Each timer is judged
  * once (a later test file of the same process is not charged with it). The
  * runner does not wait for the timers and does not end the process.
+ * @param {boolean} [say] false: judged without printing the line (judgeAtExit, beside the line of a run that was cut)
  * @returns {string | null} the line, when a pending timer was judged now
  */
-function judgeTimers() {
+function judgeTimers(say = true) {
   /** @type {string[]} */
   const scenarios = [];
   for (const e of [...timerState.record]) {
@@ -5602,7 +6152,7 @@ function judgeTimers() {
   const how = !isBun && !isDeno && !vitest && !process.execArgv.includes('--test-force-exit') ? 'left' : 'unseen';
   const line = `gherkin-node-test: ${refusalText('pending-timer', null,
     { how, scenarios, unknown: false, withheld: manifestsPending.size > 0 || withdrawals.length > 0 })}`;
-  if (!vitest) console.error(line);
+  if (!vitest && say) console.error(line);
   return line;
 }
 
@@ -5679,7 +6229,7 @@ function armTimerJudge(vitestEnd) {
     // runFeatures that clears a timer runs after this judgement.
     /** @type {(fn: () => Promise<void>) => void} */ (endHook)(async () => {
       await settleOneTurn();
-      if (judgeTimers()) process.exitCode = 1;
+      if (judgeTimers()) { process.exitCode = 1; keepExitListeners(); }
     });
     return;
   }
@@ -5688,7 +6238,8 @@ function armTimerJudge(vitestEnd) {
   /** @type {(fn: (t: any) => void) => void} */ (endHook)((t) => {
     const judge = async () => {
       await settleOneTurn();
-      judgeTimers();
+      // Unit 37 (E1): thrown too: beside a failing `todo` test Node's runner loses the exit code set at the exit.
+      if (judgeTimers()) { process.exitCode = 1; throw new Error('the run is red (see the gherkin-node-test line above)'); }
     };
     if (typeof t?.after === 'function') t.after(judge);
     else return judge();
@@ -5871,9 +6422,22 @@ function installTimerWrappers(state) {
 // were before any copy of the runner wrapped them (see installTimerWrappers).
 const realSetTimeout = timerState.real.setTimeout;
 const realSetImmediate = require('node:timers').setImmediate;
+// Unit 37 (E35): the functions as the runner left them at load, to see the runtime's fake timers.
+const [ownSetTimeout, ownSetImmediate] = [globalThis.setTimeout, globalThis.setImmediate];
+/** Are the runtime's fake timers on? Deno and Node put other functions in their place; Bun keeps its own and marks them `clock`. */
+const timersFaked = () => globalThis.setTimeout !== ownSetTimeout || globalThis.setImmediate !== ownSetImmediate
+  || Object.hasOwn(globalThis.setTimeout, 'clock');
 /** One turn of the event loop: the timers due now, then the immediates. @returns {Promise<void>} */
 function settleOneTurn() {
-  return new Promise((r) => { realSetTimeout(r, 0); }).then(() => new Promise((r) => { realSetImmediate(r); }));
+  const turn = /** @type {Promise<void>} */ (new Promise((r) => { realSetTimeout(r, 0); }).then(() => new Promise((r) => { realSetImmediate(r); })));
+  // Unit 37 (E35): fake timers left on stop every copy of setImmediate and setTimeout on Deno (on Bun of setTimeout;
+  // Bun freezes process.hrtime too, so no clock can bound it), and the turn never ended. Only then does it also end
+  // once the file system has answered 500 times; with real timers it is the turn, as before (racing always turned
+  // honest runs red on Bun: a finished timer looked pending).
+  if (!timersFaked()) return turn;
+  // First review, F3: the runner's own stat, of a file the runtime has read (Deno may not give `.`); where even that is
+  // refused, the turn stands, as before this unit.
+  return Promise.race([turn, (async () => { for (let i = 0; i < 500; i++) await ownStat(__filename); })().catch(() => turn)]);
 }
 
 // One live claim per manifest path per process: two runFeatures calls whose
@@ -6021,7 +6585,7 @@ function writeShardFile(runDir, kind, identity, body) {
  *   unregistered: number, unregisteredInvoked: number, unregisteredTitles: string[],
  *   failed: boolean, scenarios: string[], onInvoke?: () => void,
  *   unmet: { needs: string[] }[], skippedByTag: number,
- *   inRegister?: (parsed: ParsedFeature, sc: Scenario) => boolean }} FilterProbe
+ *   judged?: boolean, inRegister?: (parsed: ParsedFeature, sc: Scenario) => boolean }} FilterProbe
  * `held` counts every placeholder (a scenario with no step code); `heldInvoked`
  * those that ran. `unregistered` and `unregisteredInvoked` count the ones the
  * debt register does not list (`inRegister` says which: supplied by
@@ -6155,7 +6719,23 @@ function filterRefusal(probe, dir, argv) {
  * @param {FilterProbe} probe @param {string} dir
  */
 function installFilterGuard(probe, dir) {
-  const check = () => filterRefusal(probe, dir, isBun || isDeno ? null : process.execArgv);
+  const check = () => {
+    probe.judged = true;
+    // Unit 37 (E2): nodeFlags, so that a filter written in NODE_OPTIONS is read too (`node <file>`).
+    const line = filterRefusal(probe, dir, isBun || isDeno ? null : nodeFlags);
+    if (line?.startsWith('gherkin-node-test: error[all-unmet]')) allUnmetFailed = true;
+    return line;
+  };
+  // D184 (unit 36): on Bun only in a run the check knows is a selected one; not on Deno (declared).
+  if (!isDeno && (!isBun || bunCheckRun().accepted?.partial)) selectionGuards.add({ probe, check });
+  atEndOfFile(check);
+}
+
+/**
+ * Ask `check` at the end of the test file; a line it returns is printed and turns the file red.
+ * @param {() => string | null} check
+ */
+function atEndOfFile(check) {
   if (isDeno) {
     globalThis.addEventListener('unload', () => {
       const line = check();
@@ -6169,6 +6749,8 @@ function installFilterGuard(probe, dir) {
     const line = check();
     if (!line) return;
     console.error(line);
+    // Unit 37 (E2): Node running the file in one process (`node <file>`, isolation none) ends 0 on a throw in an after hook.
+    process.exitCode = 1;
     throw new Error('no scenario ran: the run is red (see the gherkin-node-test line above)');
   });
 }
@@ -6242,10 +6824,16 @@ function nameCollision(facts) {
  */
 function refusedAtLoad(err, register) {
   const entry = refusalsRaised.find((e) => e.err === err);
-  register(`refused: ${refusalNames.get(err)}`, {}, () => {
+  const title = `refused: ${refusalNames.get(err)}`;
+  register(title, {}, () => {
     if (entry) entry.shown = true;
+    // D176 (unit 37): this test is a check of the runner's own that no recorder holds. Once it has run, the refusal is
+    // shown, so an exit with 0 after it is judged by this mark.
+    if (!inWorkerThread) looseCheckFailed ??= title;
     throw err;
   });
+  // Deno installs no judge at a refusal (armRefusalGuards), so no end hook's exit would be judged there.
+  if (isDeno && !inWorkerThread) installExitJudge();
 }
 
 /**
@@ -6349,13 +6937,11 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
   }
   const testFile = currentTestFile();
   if (native && filesWithRunFeatures.has(testFile.key)) {
-    register('runFeatures: one call per test file', {}, () => {
-      throw new Error(
-        `runFeatures(${JSON.stringify(dir)}, …) is a second runFeatures call in ${testFile.display} — `
-        + 'one call per test file: a load-time error in a later call (a non-function definer, an '
-        + 'unparseable feature file) is silently swallowed under Deno once an earlier call has '
-        + 'registered a test. Give each feature directory its own test file.');
-    });
+    registerFailingCheck(register, native, 'runFeatures: one call per test file',
+      `runFeatures(${JSON.stringify(dir)}, …) is a second runFeatures call in ${testFile.display} — `
+      + 'one call per test file: a load-time error in a later call (a non-function definer, an '
+      + 'unparseable feature file) is silently swallowed under Deno once an earlier call has '
+      + 'registered a test. Give each feature directory its own test file.');
     return;
   }
 
@@ -6417,15 +7003,13 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
   const shard = only ? shardRun() : null;
   if (only && !shard) {
     if (native) filesWithRunFeatures.add(testFile.key);
-    register('runFeatures: only needs the gherkin-node-test reporter', {}, () => {
-      throw new Error(
-        `runFeatures(${JSON.stringify(dir)}, …, { only }) found no gherkin-node-test reporter in this `
-        + `run, or the worker's environment was cleared of ${SHARD_ENV} — a shard cannot run without it: the `
-        + 'reporter writes the manifest, checks that every feature file is run by exactly one shard and that the '
-        + 'shards agree. Add "gherkin-node-test/vitest/reporter" to `reporters` in the vitest config (and keep '
-        + `${SHARD_ENV} in the environment a setup file leaves). Native node, bun and Deno runs do not support `
-        + '`only`; run the whole directory.');
-    });
+    registerFailingCheck(register, native, 'runFeatures: only needs the gherkin-node-test reporter',
+      `runFeatures(${JSON.stringify(dir)}, …, { only }) found no gherkin-node-test reporter in this `
+      + `run, or the worker's environment was cleared of ${SHARD_ENV} — a shard cannot run without it: the `
+      + 'reporter writes the manifest, checks that every feature file is run by exactly one shard and that the '
+      + 'shards agree. Add "gherkin-node-test/vitest/reporter" to `reporters` in the vitest config (and keep '
+      + `${SHARD_ENV} in the environment a setup file leaves). Native node, bun and Deno runs do not support `
+      + '`only`; run the whole directory.');
     return;
   }
 
@@ -6435,6 +7019,16 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
   // otherwise surface as a raw ENOENT stack, and an empty one as a silently
   // green zero-scenario run: coverage accounting that quietly enforces
   // nothing, the exact class this runner exists to refuse.
+  // D186 (unit 36): a fault of the feature folder is red under a name filter too, which leaves the registered refusal
+  // out. On the runtime's own runner the fault is put on record and guarded as a refusal is, so that neither a filter
+  // nor an end hook that exits can hide it. Nothing is thrown. A bound runner registers the failing test alone.
+  const refuseFolder = (/** @type {string} */ title, /** @type {string} */ msg) => {
+    const fault = { err: new Error(msg), shown: false, owner: null };
+    registerFailingCheck(register, native, title, msg, () => { fault.shown = true; });
+    if (!native) return;
+    folderFaults.push(fault);
+    armRefusalGuards(fault);
+  };
   /** @type {string[]} */
   let files;
   try {
@@ -6456,20 +7050,27 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
         : ['runFeatures: the feature directory is unreadable',
           `runFeatures: cannot read feature directory ${JSON.stringify(dir)} — nothing was enforced: ${e}`];
     if (native) filesWithRunFeatures.add(testFile.key);
-    register(title, {}, () => { throw new Error(msg); });
+    refuseFolder(title, msg);
     return;
   }
   if (files.length === 0) {
     if (native) filesWithRunFeatures.add(testFile.key);
-    register('runFeatures: the feature directory is empty', {}, () => {
-      throw new Error(
-        `runFeatures: no .feature files were found in ${JSON.stringify(dir)} — nothing was enforced; `
-        + 'add the feature files there, or point the runner at the directory holding them');
-    });
+    refuseFolder('runFeatures: the feature directory is empty',
+      `runFeatures: no .feature files were found in ${JSON.stringify(dir)} — nothing was enforced; `
+      + 'add the feature files there, or point the runner at the directory holding them');
     return;
   }
   const bases = files.map(featureBase);
-  const realDir = fs.realpathSync(dir);
+  // D174: the feature folder and the manifest path are resolved once, here, against the working folder of the call,
+  // before any user code runs: a step (or a definer) that changes the working folder afterwards moves neither. Every
+  // later path.resolve of them is then a no-op. A line that names the manifest or its pending file prints from the
+  // folder of this moment too (D193); a refusal of the feature folder quotes it as written.
+  const folder = path.resolve(dir);
+  const manifestAt = opts.manifest ? path.resolve(opts.manifest) : null;
+  // Where that folder is gone already (both paths were absolute), a line names the manifest from the feature folder.
+  let askedFrom = folder;
+  try { askedFrom = process.cwd(); } catch { /* see above */ }
+  const realDir = fs.realpathSync(folder);
 
   // The filter guard (native runners only; see its comment). Every test this
   // call registers goes through `reg`, so a real failure is seen before the
@@ -6517,11 +7118,41 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
         throw new TypeError(`definer for "${base}" must be a function, got ${typeof definer}`);
       }
       const registry = new StepRegistry();
-      if (definer) definer(registry);
+      // D175 (unit 36): an exit with code 0 while a definer runs: no scenario of this call has run, and no call is on
+      // record yet for the exit judge. A listener that is there only while the definer runs.
+      const cut = (/** @type {number} */ code) => {
+        // Unit 37: an event emitted by hand is not the end of the process (see markExiting).
+        if (/** @type {any} */ (ownProcess)._exiting === false || code !== 0 || process.exitCode || !filterIsReadable() || !(isBun || nodeShowsItsSelection())) return;
+        // D176, D184 (unit 36, second closing step): nothing is registered yet, so whether the folder is wholly parked
+        // is not judged here: it needs every definer and every check of the loading (step code, needs, names). A
+        // judgement read from the files alone called folders parked that are red at a natural end. So the exit is red
+        // over every folder. NARROWEST CHOICE, marked for the owner: over a wholly parked folder under a filter this
+        // is red although the natural end is green.
+        let line = `gherkin-node-test: ${refusalText('early-exit', null, { when: 'unrun' })}`;
+        if (runIsSelected()) {
+          // D184 (first review F2): a selection in which no scenario ran, on Node where the selection can be read: the
+          // line the guard prints at a natural end. Not through the check on Bun, where the ruling asks it only of a
+          // filter that matched a check.
+          if (isBun || !native || [...selectionGuards].some((g) => g.probe.invoked > 0)) return;
+          const guard = filterRefusal({ ...probe, runnable: 1 }, dir, nodeFlags);
+          if (guard === null) return;
+          line = guard;
+        }
+        console.error(line);
+        process.exitCode = 1;
+      };
+      const watching = !inWorkerThread && !(/** @type {any} */ (globalThis).__vitest_worker__);
+      if (watching) process.on('exit', cut);
+      try {
+        if (definer) definer(registry);
+      } finally {
+        if (watching) process.off('exit', cut);
+      }
       // D61: one refusal per run, the first. A definer that caught its
       // refusal stops the call here; no later definer runs.
       if (refusalsRaised.length > recordedBefore) break;
-      const parsed = parseFeatureOrRefuse(readFeatureText(featureFile), featureFile);
+      // D174: read where the call found it; the file keeps its name as given in messages.
+      const parsed = parseFeatureOrRefuse(readFeatureText(path.join(folder, file)), featureFile);
       judgeNeedTags(parsed, declaredNeeds, dir);
       features.push({ base, parsed, registry });
     }
@@ -6554,7 +7185,10 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
         // taken off the record (and marked shown, so its guards stand down), so
         // that exactly one shard, the one that runs the file, refuses it.
         for (const file of files.filter((f) => !only.includes(featureBase(f)))) {
-          const at = path.join(dir, file);
+          // D174: read (`at`) in the folder as resolved at the call, and named as the files this shard runs are, so that the
+          // two sort and print alike after a definer moved the process.
+          const at = path.join(folder, file);
+          const named = path.join(dir, file);
           let text;
           try {
             // D149: bytes that are not UTF-8 are the refusal of the shard that runs the file.
@@ -6564,7 +7198,7 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
           } catch { continue; }
           const mark = refusalsRaised.length;
           try {
-            facts.push(nameFacts(parseFeature(text, at)));
+            facts.push(nameFacts(parseFeature(text, named)));
           } catch (e) {
             if (e instanceof GherkinSyntaxError) continue;
             if (e instanceof Error && refusalNames.has(e)) {
@@ -6598,14 +7232,22 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
   // D132: a file under the manifest's pending name that is not the runner's
   // is refused when the run starts, and never touched. Judged after the
   // definers, so a refused definition is the one refusal of the call (D61).
-  if (opts.manifest) {
+  if (manifestAt) {
     try {
-      refuseForeignPending(realManifestPath(opts.manifest));
+      refuseForeignPending(realManifestPath(manifestAt), askedFrom);
     } catch (e) {
-      if (!(e instanceof Error) || !refusalNames.has(e)) throw e;
+      let refusal = e;
+      if (!(e instanceof Error) || !refusalNames.has(e)) {
+        // D194: the manifest's path cannot be looked at (a file where its folder should be, a folder that may not be
+        // entered, a link to itself, a pending file that cannot be read). Raised through the frame, so that a `try`
+        // around the call does not end green.
+        try {
+          refuse('manifest-placing-failed', { file: manifestAt, from: askedFrom }, placingFailure(e));
+        } catch (named) { refusal = named; }
+      }
       if (native) filesWithRunFeatures.add(testFile.key);
-      refusedAtLoad(e, rawRegister);
-      throw e;
+      refusedAtLoad(/** @type {Error} */ (refusal), rawRegister);
+      throw refusal;
     }
   }
 
@@ -6672,20 +7314,20 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
       writeShardFile(live.runDir, 'invoked', liveIdentity, {});
     };
   }
-  if (shard && opts.manifest) {
+  if (shard && manifestAt) {
     // Shards of one directory legitimately share a manifest path, so the
     // in-process claim below does not apply; the reporter checks the paths.
     // Two calls in one test file over different features are legal, so the
     // part's identity includes the features the call runs.
-    const manifestPath = path.resolve(opts.manifest);
+    const manifestPath = manifestAt;
     const ran = features.map((f) => f.base).sort();
     const identity = [realDir, manifestPath, shard.testFile, shard.project, ran.join('\u0000')];
-    const body = { dir: realDir, manifest: manifestPath, testFile: shard.testFile,
+    const body = { dir: realDir, manifest: manifestPath, from: askedFrom, testFile: shard.testFile,
       project: shard.project, features: ran };
     /** @type {string | null} */
     let partFile = null;
-    recorder = createManifestWriter(opts.manifest, (rows) => {
-      partFile = writeShardFile(shard.runDir, 'parts', identity, { ...body, rows });
+    recorder = createManifestWriter(manifestAt, (rows, red, allUnmet) => {
+      partFile = writeShardFile(shard.runDir, 'parts', identity, { ...body, rows, red, allUnmet });
     }, () => {
       // A re-invoked body (retry/repeats) after the part was written: withdraw
       // the part and leave a marker, so the reporter writes no manifest for
@@ -6694,19 +7336,18 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
       writeShardFile(shard.runDir, 'poison', identity, body);
     }, (w, r) => {
       writeShardFile(shard.runDir, 'recorded', identity, { ...body, wrapped: w, recorded: r });
-    });
-  } else if (opts.manifest) {
-    const manifest = opts.manifest;
+    }, undefined, undefined, null, null, folder, askedFrom);
+  } else if (manifestAt) {
+    // As the caller spelled it: the key of the one-path claim and its message.
+    const manifest = /** @type {string} */ (opts.manifest);
     const identity = `${testFile.key}\u0000${dir}`;
     const claim = manifestClaims.get(manifest);
     if (claim && claim.identity !== identity) {
-      register('run manifest: one path per runFeatures call', {}, () => {
-        throw new Error(
-          `${JSON.stringify(manifest)} is already the manifest of the runFeatures call for `
-          + `${JSON.stringify(claim.dir)} — two accounts sharing one path silently overwrite each `
-          + 'other (last writer wins, each complete for only its own directory); give each feature '
-          + 'directory its own manifest path');
-      });
+      registerFailingCheck(register, native, 'run manifest: one path per runFeatures call',
+        `${JSON.stringify(manifest)} is already the manifest of the runFeatures call for `
+        + `${JSON.stringify(claim.dir)} — two accounts sharing one path silently overwrite each `
+        + 'other (last writer wins, each complete for only its own directory); give each feature '
+        + 'directory its own manifest path');
     } else {
       manifestClaims.set(manifest, { identity, dir });
       if (wholeRun) {
@@ -6715,17 +7356,17 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
         // errors, which a listener in the worker cannot see without making
         // vitest drop its own report (V2). The worker hands over its rows as a
         // part, as a shard does; a re-invoked body withdraws it (D30).
-        const manifestPath = path.resolve(manifest);
+        const manifestPath = manifestAt;
         const partIdentity = [realDir, manifestPath, wholeRun.testFile, wholeRun.project, null];
-        const body = { dir: realDir, manifest: manifestPath, testFile: wholeRun.testFile,
+        const body = { dir: realDir, manifest: manifestPath, from: askedFrom, testFile: wholeRun.testFile,
           project: wholeRun.project, features: bases, whole: true };
         /** @type {string | null} */
         let partFile = null;
         // Unit 29e (the owner's word of 2026-12-07): the call's registries, so that a refusal withholds the part only
         // when one of them raised it (D152), as on Node. DECIDED IN THE BUILD: only the whole call; a shard's recorder
         // keeps the older window (a question for the owner, in the hand-over of unit 29e).
-        recorder = createManifestWriter(manifest, (rows) => {
-          partFile = writeShardFile(wholeRun.runDir, 'parts', partIdentity, { ...body, rows });
+        recorder = createManifestWriter(manifestAt, (rows, red, allUnmet) => {
+          partFile = writeShardFile(wholeRun.runDir, 'parts', partIdentity, { ...body, rows, red, allUnmet });
         }, () => {
           if (partFile) fs.rmSync(partFile, { force: true });
           writeShardFile(wholeRun.runDir, 'poison', partIdentity, body);
@@ -6733,14 +7374,14 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
           // Unit 13: which scenarios recorded an outcome, as a shard's call writes it: the reporter judges a test file
           // that skipped a scenario of a whole-directory call (`untagged-skip`) from it.
           writeShardFile(wholeRun.runDir, 'recorded', partIdentity, { ...body, wrapped: w, recorded: r });
-        }, undefined, new Set(features.map((f) => f.registry)));
+        }, undefined, new Set(features.map((f) => f.registry)), null, null, folder, askedFrom);
       } else {
         // D30: on a host runner with an end-of-file hook (the vitest entry), the
         // manifest is placed at the end of the test file, after any retries.
         const testPath = String(/** @type {any} */ (globalThis).Bun?.main ?? '');
-        recorder = createManifestWriter(manifest, undefined, undefined, undefined, endOfFileHooks.get(rawRegister),
+        recorder = createManifestWriter(manifestAt, undefined, undefined, undefined, endOfFileHooks.get(rawRegister),
           new Set(features.map((f) => f.registry)),
-          bunCheck ? { check: bunCheck, claimId: bunClaimId(testPath, realManifestPath(manifest)) } : null);
+          bunCheck ? { check: bunCheck, claimId: bunClaimId(testPath, realManifestPath(manifestAt)) } : null, null, folder, askedFrom);
       }
     }
   }
@@ -6761,7 +7402,7 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
       skipFolder ? () => {
         const testPath = String(/** @type {any} */ (globalThis).Bun?.main ?? '');
         writeRunRecord(path.join(skipFolder, 'skips', `${bunClaimId(testPath, `skips:${realDir}`)}.json`), { testFile: testPath });
-      } : null);
+      } : null, folder);
   }
 
   // The call's own checks: with a manifest, the recorder counts them, so that
@@ -6907,7 +7548,7 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
     // registers, and the directory as spelled, so it can refuse two spellings
     // of one directory (they would write mixed `file` paths). Written after the
     // registrations so it can carry the call's own @skip titles.
-    const manifestPath = opts.manifest ? path.resolve(opts.manifest) : null;
+    const manifestPath = manifestAt;
     const wipList = [
       ...[...wip].map((f) => JSON.stringify(f)),
       ...[...wipScenarios].map(([f, t]) => JSON.stringify({ feature: f, scenarios: [...t].sort() })),
@@ -6916,8 +7557,8 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
       writeShardFile(live.runDir, 'claims', [realDir, feature, live.testFile, live.project, manifestPath], {
         // second read of unit 13b, 3.2 (b): the manifest path is part of the identity, so a call with none beside one that
         // asks for it does not overwrite its claim.
-        dir: realDir, spelled: path.resolve(dir), feature, testFile: live.testFile,
-        project: live.project, manifest: manifestPath, wip: wipList, ownSkips,
+        dir: realDir, spelled: folder, feature, testFile: live.testFile,
+        project: live.project, manifest: manifestPath, from: askedFrom, wip: wipList, ownSkips,
         // unit 12 (D53, D77): what the reporter judges for the directory as a whole, and the A7 lines it prints
         needs: { declared: [...declaredNeeds.values()].map((d) => ({ name: d.name, place: d.place, via: d.via, lacking: d.answer === false })),
           used: [...usedNeedNames(features)].sort(), everyNeedMet: opts.everyNeedMet === true, lines: needCtx.lines },
@@ -6934,23 +7575,23 @@ function runFeatures(dir, definers, opts = {}, register = registerTest) {
   // which scenario tests (with the row each records) and which checks of the
   // call. Only a call that owns its manifest (no other call of the process
   // claimed the path) has a recorder and so a claim.
-  if (bunClaiming && recorder && opts.manifest) {
+  if (bunClaiming && recorder && manifestAt) {
     const testPath = String(/** @type {any} */ (globalThis).Bun?.main ?? '');
-    const m = realManifestPath(opts.manifest);
-    const base = path.dirname(path.resolve(opts.manifest));
+    const m = realManifestPath(manifestAt);
+    const base = path.dirname(manifestAt);
     const scenarios = features.flatMap(({ parsed }) => parsed.scenarios.map((sc) => ({
       test: `${parsed.feature} :: ${sc.name}`,
-      file: path.relative(base, path.resolve(parsed.file)).split(path.sep).join('/'),
+      file: path.relative(base, path.join(folder, path.basename(parsed.file))).split(path.sep).join('/'),
       title: sc.name,
     })));
     const scenarioTests = new Set(scenarios.map((s) => s.test));
     writeRunRecord(path.join(bunClaiming.folder, 'claims', `${bunClaimId(testPath, m)}.json`), {
-      testFile: testPath, manifest: m, dir: realDir, features: features.map((f) => f.parsed.feature),
+      testFile: testPath, manifest: m, asked: manifestAt, from: askedFrom, dir: realDir, features: features.map((f) => f.parsed.feature),
       scenarios, checks: bunTitles.filter((t) => !scenarioTests.has(t)),
     });
   }
   // D165: every scenario of the call is unmet on this host: the run is red (all-unmet) and places no manifest.
-  if (probe.runnable === 0 && probe.unmet.length > 0) recorder?.withholdAllUnmet();
+  if (probe.runnable === 0 && probe.unmet.length > 0) recorder?.withholdAllUnmet(() => native && !probe.judged);
   // Every row source is now known. A call registers at least two checks of its
   // own, so this never places: the last scenario or check to run does.
   recorder?.done();
@@ -6970,8 +7611,8 @@ module.exports = {
   refusalFrame: { REFUSAL_NAMES, refuse, refusalText, featurePlace, callerPlace, sameFile, failureFirstLine },
   // The placing sequence (D62, D132), for the vitest reporter, the Bun check
   // (unit 11) and the tests.
-  manifestFiles: { placeManifest, writePending, placeFromPending, pendingPath, pendingText, pendingState,
-    realManifestPath, PENDING_SUFFIX, PENDING_MARK },
+  manifestFiles: { placeManifest, writePending, placeFromPending, removeOwnPending, placingFailure, pendingPath, pendingText,
+    pendingState, realManifestPath, isOldLeftover, withheldAsRed, placeText, PENDING_SUFFIX, PENDING_MARK },
   // Internal: the Bun check's half in the runner (unit 11), for bun-check.js and the tests. Not public API.
   bunCheck: { BUN_RUN_ENV, BUN_CHECK_MARK, bunCheckRun, bunFailureMessage, writeRunRecord },
   // Internal: the fixed list of refused characters, for the runner's own tests and the case tables. Not public API.

@@ -195,15 +195,20 @@ test('declared limit: a Deno name filter is not readable, so a filter that keeps
 });
 
 // First review, F2: a process that ends by an explicit exit between two scenarios leaves the rest unrun; that is not
-// a skip by the test file, and the run is not whole. 
-test('a process that ends by an explicit exit between scenarios does not name the unrun scenarios as skipped by the test file', LIMIT, () => {
+// a skip by the test file. Unit 33 (D175): on Node such a run with the code 0 is red by the early-exit line ("before
+// every scenario had run"), still without naming the unrun scenarios as skipped; with a failure code the user's code
+// decides and no line is added. Deno cannot tell a whole run from a selected one and is not judged: green (a declared
+// limit, pinned in test/gaps-deno.test.js too).
+test('a process that ends by an explicit exit between scenarios does not name the unrun scenarios as skipped by the test file; with the code 0 Node is red by early-exit and Deno stays green (declared limit)', LIMIT, () => {
   for (const [rt, fn] of /** @type {const} */ ([['Node', 'process.exit'], ['Deno', 'process.exit'], ['Deno', 'Deno.exit']])) {
     for (const code of [0, 3]) {
       const body = skipBody(rt, { shape: 'wrapper', match: ['no such title'], exitAfter: { match: 'confined', code, fn } });
       const r = runCase(rt, { features: { 'sandbox.feature': TWO }, files: { [MANIFEST]: SEED }, body, read: [MANIFEST] });
       assert.ok(!r.out.includes('untagged-skip'), `${rt} ${fn} ${code}:\n${r.out}`);
       // Under `node --test` the parent reports any failing child as 1, so code 3 is read as "not green".
-      assert.ok(code === 0 ? r.status === 0 : r.status !== 0, `${rt} ${fn} ${code}: the user's exit decides green or red:\n${r.out}`);
+      const cut = rt === 'Node' && code === 0;
+      assert.ok(code === 0 && !cut ? r.status === 0 : r.status !== 0, `${rt} ${fn} ${code}: ${cut ? 'the cut run is red' : 'the user\'s exit decides green or red'}:\n${r.out}`);
+      assert.strictEqual(r.out.includes('error[early-exit]: the process ended early, with code 0, before every scenario had run.'), cut, `${rt} ${fn} ${code}: the early-exit line only for the cut run on Node:\n${r.out}`);
       assert.strictEqual(r.read[MANIFEST], SEED, `${rt} ${fn} ${code}: the older manifest stays`);
     }
   }
@@ -233,7 +238,10 @@ test('a run poisoned by a re-invoked body says its own refusal and does not add 
 // Second read, 1.5 (a): Node's own --test-force-exit ends the child by calling the JS `process.exit` (code undefined)
 // from inside its test runner. That is the run ending naturally, not a user's exit: the skip is still named.
 test('a Node run ended by --test-force-exit still names the scenario the test file skipped', LIMIT, () => {
-  redAndUntouched('Node --test-force-exit', runWith('Node', FILTERED, { args: ['--test-force-exit'] }));
+  const r = runWith('Node', FILTERED, { args: ['--test-force-exit'] });
+  redAndUntouched('Node --test-force-exit', r);
+  // Unit 33: and it is not read as a cut run (D175): the skip is named, no early-exit line is added.
+  assert.ok(r.out.includes('error[untagged-skip]') && !r.out.includes('early-exit'), r.out);
 });
 
 // Second read, 2.1: on Bun, through the check, a test file that skips a scenario through a bound wrapper has no claim
@@ -283,12 +291,14 @@ test('declared limit: a plain bun test -t is not readable, so a filter that keep
   assert.ok(r.status !== 0 && r.out.includes('untagged-skip'), `Bun plain -t:\n${r.out}`);
 });
 
-// Second read, 1.3 (declared, owner question 7): a user's end hook that ends the process by an explicit exit hides a
-// scenario the test file skipped. Pinned so that a change to it is seen.
-test('declared limit: an explicit exit in a user end hook after every scenario ran hides a test-file skip (green, no manifest)', LIMIT, () => {
+// Second read, 1.3 (declared then, owner question 7): a user's end hook that ends the process by an explicit exit hid a
+// scenario the test file skipped. Unit 33 (D175) closes it on Node: the skipped scenario has no outcome when the
+// process is ended, so the run is red by the early-exit line. DECIDED IN THE BUILD (unit 33), a question for the owner:
+// only that line; the skipped scenario is not also named by `untagged-skip`.
+test('D175 on Node: an explicit exit in a user end hook after a test-file skip is red by early-exit, the skip not named, the older manifest kept (the limit of unit 13 is closed)', LIMIT, () => {
   const body = "require('node:test').after(() => process.exit(0));\n" + skipBody('Node', FILTERED);
-  const r = runCase('Node', { features: { 'sandbox.feature': TWO }, files: { [MANIFEST]: SEED }, body, read: [MANIFEST] });
-  assert.strictEqual(r.status, 0, r.out);
+  const r = runCase('Node', { features: { 'sandbox.feature': TWO }, files: { [MANIFEST]: SEED }, body, read: [MANIFEST, `${MANIFEST}.pending`] });
+  redAndUntouched('Node', r);
+  assert.strictEqual((r.out.match(/error\[early-exit\]: the process ended early, with code 0, before every scenario had run\./g) ?? []).length, 1, r.out);
   assert.ok(!r.out.includes('untagged-skip'), r.out);
-  assert.strictEqual(r.read[MANIFEST], SEED, 'no manifest is placed over the older one');
 });
