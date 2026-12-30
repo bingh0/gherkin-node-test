@@ -31,6 +31,12 @@ const SEED = '{"run-manifest":1}\n{"file":"seed.feature","title":"already here",
 const EXPECTED = '{"run-manifest":1}\n{"file":"features/counter.feature","title":"the counter is saved","status":"passed"}\n';
 // The bound the owner was shown (about 2 s in all; marked in index.js for his review). The rows below measure against this number, not against the product's own constant, so a changed bound turns them red.
 const RENAME_RETRY_BOUND_MS = 2000;
+// The upper limit of a measured span, first try to last. The span holds the waits alone (no start or end of a process), but a
+// slow machine stretches each of them: up to 2965 ms was measured on a CI macOS runner. So the limit is just under twice the
+// bound, which a wait of twice the bound cannot meet. That the waits asked for add up to the bound is asserted beside it.
+const RENAME_RETRY_CEILING_MS = 2 * RENAME_RETRY_BOUND_MS - 100;
+/** The sum of the waits a child run asked for (the stand-in's record). @param {string} dir */
+const waitedIn = (dir) => fs.readFileSync(path.join(dir, 'tries.log.waits'), 'utf8').split('\n').filter(Boolean).map(Number).reduce((a, b) => a + b, 0);
 
 /** A fresh folder with the one-scenario project. @returns {{ dir: string, entry: string, m: string }} */
 function project() {
@@ -112,7 +118,8 @@ test('the logic of the retry (a stand-in, not Windows): on win32 a rename refuse
     });
     const span = r.stamps[r.stamps.length - 1] - r.stamps[0];
     assert.ok(span >= RENAME_RETRY_BOUND_MS - 50, `not before about the bound: ${span} ms`);
-    assert.ok(span <= RENAME_RETRY_BOUND_MS + 400, `not long after the bound (the last wait is cut): ${span} ms`);
+    assert.ok(span <= RENAME_RETRY_CEILING_MS, `not long after the bound (the last wait is cut): ${span} ms`);
+    assert.strictEqual(waitedIn(p.dir), RENAME_RETRY_BOUND_MS, 'the waits asked for add up to the bound');
     assert.match(r.out, new RegExp(`refusal #${r.tries},`), `the last error is the one thrown, not the first: ${r.out}`);
   } finally { fs.rmSync(p.dir, { recursive: true, force: true }); }
 });
@@ -149,7 +156,8 @@ test('the logic of the retry (a stand-in, not Windows): the bound reads no clock
     const r = await run(p, { platform: 'win32', code: 'EPERM', refuse: 'always', finalOnly: true, clockBackMs: 1000 });
     assert.notStrictEqual(r.status, 0, r.out);
     const span = r.stamps[r.stamps.length - 1] - r.stamps[0];
-    assert.ok(span <= RENAME_RETRY_BOUND_MS + 400, `about the bound on a monotonic clock: ${span} ms`);
+    assert.ok(span <= RENAME_RETRY_CEILING_MS, `about the bound on a monotonic clock: ${span} ms`);
+    assert.strictEqual(waitedIn(p.dir), RENAME_RETRY_BOUND_MS, 'the waits asked for add up to the bound');
   } finally { fs.rmSync(p.dir, { recursive: true, force: true }); }
 });
 
@@ -160,7 +168,8 @@ test('the logic of the retry (a stand-in, not Windows): the wait ends after abou
     const r = await run(p, { platform: 'win32', code: 'EPERM', refuse: 'always', finalOnly: true, freeze: true });
     assert.match(r.out, /error\[manifest-placing-failed\]/, r.out);
     const span = r.stamps[r.stamps.length - 1] - r.stamps[0];
-    assert.ok(span >= RENAME_RETRY_BOUND_MS - 50 && span <= RENAME_RETRY_BOUND_MS + 400, `about the bound: ${span} ms`);
+    assert.ok(span >= RENAME_RETRY_BOUND_MS - 50 && span <= RENAME_RETRY_CEILING_MS, `about the bound: ${span} ms`);
+    assert.strictEqual(waitedIn(p.dir), RENAME_RETRY_BOUND_MS, 'the waits asked for add up to the bound');
   } finally { fs.rmSync(p.dir, { recursive: true, force: true }); }
 });
 
@@ -229,7 +238,8 @@ async function alwaysHeld(stand) {
   const r = await run(p, { platform: 'win32', code: 'EPERM', refuse: 'always', ...stand });
   assert.notStrictEqual(r.status, 0, r.out);
   const span = r.stamps[r.stamps.length - 1] - r.stamps[0];
-  assert.ok(span >= RENAME_RETRY_BOUND_MS - 50 && span <= RENAME_RETRY_BOUND_MS + 400, `about the bound: ${span} ms\n${r.out}`);
+  assert.ok(span >= RENAME_RETRY_BOUND_MS - 50 && span <= RENAME_RETRY_CEILING_MS, `about the bound: ${span} ms\n${r.out}`);
+  assert.strictEqual(waitedIn(p.dir), RENAME_RETRY_BOUND_MS, `the waits asked for add up to the bound\n${r.out}`);
   return { p, r, manifest: fs.readFileSync(p.m, 'utf8'), left: listing(p.dir).filter((n) => !n.endsWith('.waits')) };
 }
 
@@ -322,7 +332,8 @@ for (const [what, call, there] of LINK_CALLS) {
       const r = await run(p, { platform: 'win32', code: 'EPERM', refuse: 'always', call });
       assert.notStrictEqual(r.status, 0, r.out);
       const span = r.stamps[r.stamps.length - 1] - r.stamps[0];
-      assert.ok(span >= RENAME_RETRY_BOUND_MS - 50 && span <= RENAME_RETRY_BOUND_MS + 400, `about the bound: ${span} ms\n${r.out}`);
+      assert.ok(span >= RENAME_RETRY_BOUND_MS - 50 && span <= RENAME_RETRY_CEILING_MS, `about the bound: ${span} ms\n${r.out}`);
+      assert.strictEqual(waitedIn(p.dir), RENAME_RETRY_BOUND_MS, `the waits asked for add up to the bound\n${r.out}`);
       assert.match(r.out, new RegExp(`EPERM: stand-in refusal #${r.tries}, ${call} `), r.out);
       assert.deepStrictEqual(fs.readdirSync(path.dirname(p.target)), there ? ['real.ndjson'] : []);
       if (there) assert.strictEqual(fs.readFileSync(p.target, 'utf8'), SEED, 'the earlier manifest is as it was');
@@ -437,7 +448,7 @@ test('the logic of the retry (a stand-in, not Windows): the Bun check\'s run rec
     assert.throws(() => withStandIn({ platform: 'win32', code: 'EPERM', refuse: 'always' }, seen, () => writeRunRecord(file, {})),
       (/** @type {any} */ e) => e.code === 'EPERM' && e.message.includes(`refusal #${seen.tries}`) && seen.tries > 3 && seen.tries <= 15, 'the last error is thrown, after a few tries');
     const ms = performance.now() - began;
-    assert.ok(ms >= RENAME_RETRY_BOUND_MS - 50 && ms <= RENAME_RETRY_BOUND_MS + 400, `about the bound: ${ms} ms`);
+    assert.ok(ms >= RENAME_RETRY_BOUND_MS - 50 && ms <= RENAME_RETRY_CEILING_MS, `about the bound: ${ms} ms`);
     assert.ok(!fs.existsSync(file));
     const began2 = performance.now();
     const seen2 = { tries: 0 };

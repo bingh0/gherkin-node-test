@@ -16,6 +16,7 @@ const { spawnSync } = require('node:child_process');
 const { refusalFrame } = require('../index');
 const { runCase, writeCase } = require('../fixtures/needs/spawn');
 const { skipBody, MANIFEST, SEED } = require('../fixtures/needs/skipcase');
+const { isolationNoneFlag, childNode, childBunIs } = require('../fixtures/child-env');
 
 const LIMIT = { timeout: 280000 };
 const DENO_SKIP = spawnSync('deno', ['--version'], { encoding: 'utf8' }).status !== 0 && 'deno not available';
@@ -293,21 +294,20 @@ test('Node\'s own --test-force-exit is the run ending, not a cut: a clean run st
   assert.deepStrictEqual(early(stub), []);
 });
 
-/** The spelling of the flag the Node on the PATH accepts, or null (as test/gaps-node.test.js). */
-const ISOLATION_NONE = ['--test-isolation=none', '--experimental-test-isolation=none']
-  .find((f) => spawnSync('node', [f, '-e', '0'], { encoding: 'utf8' }).status === 0) ?? null;
+/** The spelling of the flag the Node on the PATH takes (22.17, the floor, has only the experimental one). */
+const ISOLATION_NONE = isolationNoneFlag();
 
-test('D175 on Node with --test-isolation=none: two test files in one process, the first ends it after its first scenario: red, one line for the process', { ...LIMIT, skip: ISOLATION_NONE ? false : 'this Node has no way to run with isolation none (before 22.8)' }, () => {
+test('D175 on Node with --test-isolation=none: two test files in one process, the first ends it after its first scenario: red, one line for the process', LIMIT, () => {
   const b = 'Feature: B\n  Scenario: b first\n    Given a thing\n';
   const r = runCase('Node', { features: { 'sandbox.feature': THREE }, files: { 'fb/b.feature': b }, body: '',
     entries: { a: hookBody('Node', { at: 1, code: 0, opts: '{}' }), b: `runFeatures('fb', ${COUNT.replace('sandbox', 'b')}, {});\n` },
-    args: [/** @type {string} */ (ISOLATION_NONE)] });
+    args: [ISOLATION_NONE] });
   assert.ok(r.status !== 0 && r.status !== null, r.out);
   assert.deepStrictEqual(early(r), [UNRUN], r.out);
   // The first file's call is whole, the second file's has not run: a call of a file that is not the program's first argument is judged too.
   const later = runCase('Node', { features: { 'sandbox.feature': THREE }, files: { 'fb/b.feature': b }, body: '',
     entries: { a: hookBody('Node', { at: 3, code: 0, opts: '{}' }), b: `runFeatures('fb', ${COUNT.replace('sandbox', 'b')}, {});\n` },
-    args: [/** @type {string} */ (ISOLATION_NONE)] });
+    args: [ISOLATION_NONE] });
   assert.ok(later.status !== 0 && later.status !== null, later.out);
   assert.deepStrictEqual(early(later), [UNRUN], later.out);
 });
@@ -425,7 +425,8 @@ test('D175 and D39 on Node: a later attempt under --test-rerun-failures leaves o
 
 // F1: where a Node process shows in no way what was selected, it is not judged (D175: "no judgement on a run the runner
 // cannot tell from a selected one"). `run()` with isolation none is pinned in test/gaps-node.test.js.
-test('D175 on Node: with a configuration file and isolation none the selection is in no flag, so the run is not judged (green, no line); with a configuration file and the default isolation Node hands the selection on, and a cut whole run is red (the control)', { ...LIMIT, skip: NODE_FLAGS.has('--experimental-config-file') || NODE_FLAGS.has('--experimental-default-config-file') ? false : 'this Node has no configuration file' }, () => {
+test('D175 on Node: with a configuration file and isolation none the selection is in no flag, so the run is not judged (green, no line); with a configuration file and the default isolation Node hands the selection on, and a cut whole run is red (the control)', { ...LIMIT, skip: childNode()[0] < 24 ? 'Node 22.17\'s configuration file has no test section (its filter goes under nodeOptions, README `run-isolation-none`): the case cannot be set up'
+  : NODE_FLAGS.has('--experimental-config-file') || NODE_FLAGS.has('--experimental-default-config-file') ? false : 'this Node has no configuration file' }, () => {
   const go = (/** @type {string} */ body, /** @type {object} */ config) => direct(body, ['--experimental-config-file=c.json', '--test'], {}, { 'c.json': JSON.stringify(config) });
   for (const key of ['test', 'testRunner']) { // the section's name differs between Nodes
     const none = go(`${LEAVE}runFeatures('features', ${SAID}, {});\n`, { [key]: { 'test-isolation': 'none', 'test-name-pattern': ['confined'] } });
@@ -436,6 +437,19 @@ test('D175 on Node: with a configuration file and isolation none the selection i
     return;
   }
   assert.fail('no configuration file was read');
+});
+
+// Unit 41, README `run-isolation-none`: Node 22.17 puts a name filter of its configuration file in no flag the runner
+// reads, and later Nodes hand it on to the child of `node --test` alone, so the run is judged as a whole run: the
+// scenarios the filter left out are named as skipped by the test file.
+test('declared limit: a name filter written in a configuration file under nodeOptions is not read by the runner on Node 22.17, and on Node 24 and later with isolation none and under node <file>: with a manifest the scenarios it left out are named as skipped, red; under node --test Node 24 reads it, green', { ...LIMIT, skip: NODE_FLAGS.has('--experimental-config-file') || NODE_FLAGS.has('--experimental-default-config-file') ? false : 'this Node has no configuration file' }, () => {
+  for (const [what, flags] of /** @type {[string, string[]][]} */ ([['node --test', ['--test']], ['isolation none', ['--test', ISOLATION_NONE]], ['node <file>', []]])) {
+    const r = direct(`runFeatures('features', ${SAID}, ${WITH});\n`, ['--experimental-config-file=c.json', ...flags], {}, { 'c.json': JSON.stringify({ nodeOptions: { 'test-name-pattern': ['confined'] } }) });
+    assert.strictEqual(steps(r), 1, `${what}:\n${r.out}`);
+    if (childNode()[0] < 24 || what !== 'node --test') assert.ok(r.status === 1 && r.out.split('error[untagged-skip]').length === 3, `${what}:\n${r.out}`);
+    else assert.ok(r.status === 0 && named(r).length === 0, `${what}:\n${r.out}`);
+    assert.strictEqual(r.manifest, SEED, `${what}:\n${r.out}`);
+  }
 });
 
 test('D175 on Node: a whole run started without `node --test` is judged however the call is reached: from an entry that requires the test file, from an ES module, after a top-level await, and with `node -e`', LIMIT, () => {
@@ -609,7 +623,7 @@ test('D175 on Node: a whole run whose program is named without its extension, or
   }
 });
 
-test('D175 on Node: run() with isolation none, whose own program holds the helper that makes the call, is not judged: nothing shows its name patterns', LIMIT, () => {
+test('D175 on Node: run() with isolation none, whose own program holds the helper that makes the call, is not judged: nothing shows its name patterns', { ...LIMIT, skip: childNode()[0] < 24 && 'Node 22.17\'s run() does not apply testNamePatterns with isolation none (every scenario runs): there is no selected run to judge' }, () => {
   const index = JSON.stringify(path.join(__dirname, '..', 'index.js'));
   const files = {
     'runner.js': `const path = require('node:path');\nexports.suite = (dir, defs) => require(${index}).runFeatures(dir, defs, {});\n`
@@ -693,7 +707,7 @@ const noFalseRed = (what, r) => assert.ok(!(r.status === 0 && r.out.includes('th
 
 test('D178 and D176 on Node: a check of a bound call failed, then an exit with 0: red with the clause that names it, with and without a manifest, under node --test, node <file> and isolation none', LIMIT, () => {
   for (const opts of [WITH, '{}']) {
-    for (const how of ['test', 'file', ...(ISOLATION_NONE ? ['none'] : [])]) {
+    for (const how of ['test', 'file', 'none']) {
       const r = nodeRun(how, THREE, AFTER('Node') + unused('Node', opts), []);
       noFalseRed(`${how}, ${opts}`, r);
       redOnce(`${how}, ${opts}`, r, failedCheck(UNUSED_CHECK));
@@ -790,7 +804,7 @@ test('D178 on plain Bun: not seen (a declared limit: no exit judge is installed 
 
 // Part 4 (D175): an exit while the steps are being defined.
 const DEFINING = `{ sandbox: (reg) => { console.log('leaving'); process.exit(0); } }`;
-for (const [what, extra] of /** @type {[string, Record<string, any>][]} */ ([['node --test', {}], ['isolation none', { args: ['--test-isolation=none'] }]])) {
+for (const [what, extra] of /** @type {[string, Record<string, any>][]} */ ([['node --test', {}], ['isolation none', { args: [ISOLATION_NONE] }]])) {
   test(`D175 on Node: an exit with 0 while the steps are being defined, in a whole run (${what}), is red with the clause "before every scenario had run"; an older manifest stays`, LIMIT, () => {
     redWithLine('with a manifest', run('Node', `runFeatures('features', ${DEFINING}, ${WITH});\n`, extra), UNRUN);
     redWithLine('without', run('Node', `runFeatures('features', ${DEFINING}, {});\n`, extra), UNRUN);
@@ -850,10 +864,10 @@ test('D179 and D170 on Node: a refusal that a step caught withholds the manifest
 const NO_REPORT = 'gherkin-node-test: error[bun-report-missing]: this run wrote no report at ';
 
 // Part 3 (D177, unit 36): the two gaps of unit 33 that the report closes on Bun through the check. The runner still does
-// not see an exit through a reference taken before the call (Bun does not renew an ES module's named import of a runtime
-// module as Node does; measured, Bun 1.4.5), and a test file not yet loaded has no call on record: the check sees that
+// not see an exit through a reference taken before the call (before Bun 1.5.0 an ES module's named import of a runtime
+// module is one: Bun did not renew it as Node does; measured, Bun 1.4.5; 1.5.0 does, unit 40), and a test file not yet loaded has no call on record: the check sees that
 // Bun wrote no report.
-test('D177: through the check, with no manifest, an exit with 0 between scenarios through `import { exit } from \'node:process\'` or a reference taken before the call is red by bun-report-missing (before unit 36: green); through process.exit it is red by early-exit too', { timeout: 240000 }, () => {
+test('D177: through the check, with no manifest, an exit with 0 between scenarios through `import { exit } from \'node:process\'` or a reference taken before the call is red by bun-report-missing (before unit 36: green); through process.exit, and from Bun 1.5.0 through that import, it is red by early-exit', { timeout: 240000 }, () => {
   const { drive } = require('../fixtures/bun-check/client');
   const go = (/** @type {string} */ head, /** @type {string} */ exit) => drive({ files: { 'features/sandbox.feature': THREE, 'run.test.mjs': `import gnt from ${JSON.stringify(require('node:url').pathToFileURL(path.join(__dirname, '..', 'index.js')).href)};\n`
     + `import { afterEach } from 'bun:test';\n${head}\nafterEach(() => { if (globalThis.ran === 1) ${exit}; });\n`
@@ -864,7 +878,8 @@ test('D177: through the check, with no manifest, an exit with 0 between scenario
   for (const [head, exit] of [["import { exit } from 'node:process';", 'exit(0)'], ['const { exit } = process;', 'exit.call(process, 0)']]) {
     const r = go(head, exit);
     assert.ok(r.out.includes('step 1') && !r.out.includes('step 2'), `${head}: the run was cut after the first scenario:\n${r.out}`);
-    assert.ok(r.status !== 0 && !r.out.includes('early-exit') && r.out.includes(NO_REPORT), `${head}:\n${r.out}`);
+    const seen = head.startsWith('import') && childBunIs(1, 5);
+    assert.ok(r.status !== 0 && r.out.includes('error[early-exit]') === seen && r.out.includes(seen ? 'error[early-exit]' : NO_REPORT), `${head}:\n${r.out}`);
   }
 });
 
@@ -940,15 +955,19 @@ test('unit 37: beside --pass-with-no-tests, an exit with 0 as a test file or a p
 test('unit 37: beside --pass-with-no-tests, a Bun that ends red before it loads a file stays red, and so does a configured preload with no test file', LIMIT, () => {
   // Bun refuses the argument and says so itself; the check passes its code on.
   const refused = checked({ 'readme.txt': 'no tests here\n' }, [FLAG, '--timeout=abc']);
-  assert.ok(refused.status !== 0 && refused.out.includes('Invalid timeout'), refused.out);
+  assert.ok(refused.status !== 0 && /Invalid (--)?timeout: "abc"/.test(refused.out), refused.out);
   const own = checked({ 'bunfig.toml': '[test]\npreload = ["./p.js"]\n', 'p.js': '// nothing\n' }, [FLAG]);
   assert.ok(own.status !== 0 && own.out.includes(NO_REPORT), own.out);
 });
 
-test('unit 37: a test file that registers no test stays red beside --pass-with-no-tests, and the line says that Bun writes no report there', LIMIT, () => {
+test('unit 37: a test file that registers no test stays red beside --pass-with-no-tests, and the line says so: before Bun 1.5.0 that Bun writes no report there, from it on that the report lists no test', LIMIT, () => {
   const r = checked({ 'a.test.js': '// no test\n' }, [FLAG]);
+  if (childBunIs(1, 5)) {
+    assert.ok(r.status !== 0 && r.out.includes('gherkin-node-test: error[bun-report-missing]: the report of this run lists no test: no test file of the run registered one. No manifest was placed.'), r.out);
+    return;
+  }
   assert.ok(r.status !== 0 && r.out.includes(NO_REPORT), r.out);
-  assert.ok(r.out.includes('No manifest was placed. Bun writes no report where no test file registers a test, or where the process ends before Bun has written it. Find in Bun\'s output above why Bun wrote no report.'), r.out);
+  assert.ok(r.out.includes('No manifest was placed. Bun writes no report where the process ends before Bun has written it, nor, before Bun 1.5.0, where no test file registers a test. Find in Bun\'s output above why Bun wrote no report.'), r.out);
 });
 
 // --- Part 6 (D184): a selection in which no scenario ran, ended by an exit with 0 --------
@@ -979,7 +998,7 @@ function nodeRun(/** @type {string} */ how, /** @type {string} */ feature, /** @
     const env = { ...process.env, NO_COLOR: '1' };
     delete env.NODE_TEST_CONTEXT;
     delete env.NODE_OPTIONS;
-    const args = how === 'file' ? [...flags, 'run.entry.js'] : ['--test', '--test-reporter=spec', ...(how === 'none' ? ['--test-isolation=none'] : []), ...flags, './run.entry.js'];
+    const args = how === 'file' ? [...flags, 'run.entry.js'] : ['--test', '--test-reporter=spec', ...(how === 'none' ? [ISOLATION_NONE] : []), ...flags, './run.entry.js'];
     const r = spawnSync('node', args, { cwd: dir, encoding: 'utf8', env, timeout: 120000 });
     return { status: r.status, out: r.stdout + r.stderr };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -1074,7 +1093,7 @@ function folderRun(how, make, pattern, wrap = (/** @type {string} */ c) => c) {
     delete env.NODE_TEST_CONTEXT;
     delete env.NODE_OPTIONS;
     const files = pattern === 'pear' ? ['./a.test.js', './b.test.js'] : ['./a.test.js'];
-    const [cmd, args] = how === 'node' || how === 'none' ? ['node', ['--test', '--test-reporter=spec', ...(how === 'none' ? ['--test-isolation=none'] : []), ...(pattern ? [`--test-name-pattern=${pattern}`] : []), ...files]]
+    const [cmd, args] = how === 'node' || how === 'none' ? ['node', ['--test', '--test-reporter=spec', ...(how === 'none' ? [ISOLATION_NONE] : []), ...(pattern ? [`--test-name-pattern=${pattern}`] : []), ...files]]
       : how === 'file' ? ['node', [...(pattern ? [`--test-name-pattern=${pattern}`] : []), './a.test.js']]
         : how === 'check' ? ['bun', [path.join(__dirname, '..', 'bun-check.js'), ...(pattern ? ['-t', pattern] : [])]]
           : how === 'bun' ? ['bun', ['test', ...files, ...(pattern ? ['-t', pattern] : [])]]
@@ -1124,7 +1143,7 @@ const folderLines = (r) => r.out.split('\n').filter((l) => /gherkin-node-test: r
 // F1: under a filter the registered failing test is left out; the fault is on record, and no `try` reaches it. Nothing is
 // thrown (closing step), so a `try` around the call is harmless.
 for (const how of /** @type {const} */ (['node', 'none', 'file', 'bun', 'check', 'deno'])) {
-  test(`D186 (${how}): a try around the call, or around an async function that makes it, changes nothing for a fault of the folder: red under a name filter with one line that names the folder, also where an end hook exits with 0`, { ...LIMIT, skip: (how === 'deno' && DENO_SKIP) || (how === 'none' && !ISOLATION_NONE) }, () => {
+  test(`D186 (${how}): a try around the call, or around an async function that makes it, changes nothing for a fault of the folder: red under a name filter with one line that names the folder, also where an end hook exits with 0`, { ...LIMIT, skip: (how === 'deno' && DENO_SKIP) }, () => {
     const hook = how === 'deno' ? 'globalThis.addEventListener("unload", () => { Deno.exit(0); });\n'
       : `require('${how === 'bun' || how === 'check' ? 'bun:test' : 'node:test'}').${how === 'bun' || how === 'check' ? 'afterAll' : 'after'}(() => { process.exit(0); });\n`;
     for (const [what, wrap] of /** @type {[string, (c: string) => string][]} */ ([
@@ -1170,7 +1189,7 @@ const TWICE = `runFeatures('features', ${COUNT}, {});\nrunFeatures('features', $
 const ONCE_CHECK = 'runFeatures: one call per test file';
 test('D176: a success exit after a second runFeatures call of the file had failed its check is red with that clause, on Node and on Deno', { ...LIMIT, skip: DENO_SKIP }, () => {
   redOnce('node --test', run('Node', AFTER('Node') + TWICE), failedCheck(ONCE_CHECK));
-  redOnce('isolation none', run('Node', AFTER('Node') + TWICE, { args: ['--test-isolation=none'] }), failedCheck(ONCE_CHECK));
+  redOnce('isolation none', run('Node', AFTER('Node') + TWICE, { args: [ISOLATION_NONE] }), failedCheck(ONCE_CHECK));
   redOnce('Deno', run('Deno', AFTER('Deno') + TWICE), failedCheck(ONCE_CHECK));
 });
 
@@ -1182,10 +1201,10 @@ test('D176 on Node: a success exit after `only` without the reporter had failed 
   redOnce('only', run('Node', `${AFTER('Node')}runFeatures('features', ${COUNT}, { only: ['sandbox'] });\n`), failedCheck('runFeatures: only needs the gherkin-node-test reporter'));
 });
 
-test('D176 on Node with isolation none: a success exit after the check of one manifest path for two calls had failed is red with that clause', { ...LIMIT, skip: ISOLATION_NONE ? false : 'this Node has no way to run with isolation none (before 22.8)' }, () => {
+test('D176 on Node with isolation none: a success exit after the check of one manifest path for two calls had failed is red with that clause', LIMIT, () => {
   const def = "{ x: (reg) => { reg.define(/^a thing$/, () => {}); } }";
   const m = "{ manifest: 'm.ndjson' }";
-  const r = runCase('Node', { body: '', args: [ISOLATION_NONE ?? ''],
+  const r = runCase('Node', { body: '', args: [ISOLATION_NONE],
     files: { 'fa/x.feature': 'Feature: A\n  Scenario: apple\n    Given a thing\n', 'fb/x.feature': 'Feature: B\n  Scenario: pear\n    Given a thing\n' },
     entries: { a: `runFeatures('fa', ${def}, ${m});\n`, b: `${AFTER('Node')}runFeatures('fb', ${def}, ${m});\n` } });
   redOnce('two files', r, failedCheck('run manifest: one path per runFeatures call'));
@@ -1208,7 +1227,7 @@ test('D176 and D187: where a scenario had failed and a check of the runner had f
 });
 
 test('D18 on Node: an exit with a failure code inside a definer keeps its code and prints no line', LIMIT, () => {
-  const r = run('Node', `runFeatures('features', ${DEFINING.replace('exit(0)', 'exit(3)')}, {});\n`, { args: ['--test-isolation=none'] });
+  const r = run('Node', `runFeatures('features', ${DEFINING.replace('exit(0)', 'exit(3)')}, {});\n`, { args: [ISOLATION_NONE] });
   assert.ok(r.out.includes('leaving') && named(r).length === 0, r.out);
   const { dir } = writeCase('Node', { features: { 'sandbox.feature': THREE }, body: `runFeatures('features', ${DEFINING.replace('exit(0)', 'exit(3)')}, {});\n` });
   try {
@@ -1261,7 +1280,7 @@ test('D179: an exit with a failure code right after the last scenario places not
 // Second closing step (D184, D176): inside a definer the runner does not judge whether the folder is wholly parked.
 const P1 = 'Feature: Sandboxed\n  @skip\n  Scenario: one\n    Given a thing\n  @skip\n  Scenario: two\n    Given a thing\n';
 const LIVE = 'Feature: Sandboxed\n  Scenario: one\n    Given a thing\n  Scenario: two\n    Given a thing\n';
-const WAYS = ['test', 'file', ...(ISOLATION_NONE ? ['none'] : [])];
+const WAYS = ['test', 'file', 'none'];
 /** @param {string} [opts] */
 const definerExit = (opts = '{}') => `runFeatures('features', ${DEFINING}, ${opts});\n`;
 const lines = (/** @type {{ out: string }} */ r) => [...guardLines(r), ...early(r)];
@@ -1402,7 +1421,7 @@ const refusedCheck = (name) => failedCheck(`refused: ${name}`);
 /**
  * @typedef {'node --test' | 'node <file>' | 'isolation none' | 'Bun through the check' | 'plain Bun' | 'Deno'} Way
  */
-const SIX_WAYS = /** @type {Way[]} */ (['node --test', 'node <file>', ...(ISOLATION_NONE ? ['isolation none'] : []), 'Bun through the check', 'plain Bun', 'Deno']);
+const SIX_WAYS = /** @type {Way[]} */ (['node --test', 'node <file>', 'isolation none', 'Bun through the check', 'plain Bun', 'Deno']);
 /** @param {Way} way @param {(rt: string) => string} body @param {boolean} filtered a name filter that matches only the plain test */
 function byWay(way, body, filtered) {
   if (way === 'node --test' || way === 'node <file>' || way === 'isolation none') {

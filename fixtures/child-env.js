@@ -107,4 +107,24 @@ function stripTypesFlags() {
   return major > 22 || (major === 22 && minor >= 18) ? [] : ['--experimental-strip-types'];
 }
 
-module.exports = { plainReporterEnv, REPORTER_HOST_VARS, NODE_TEST, isolationNoneFlag, stripTypesFlags, childNode };
+/** @type {[number, number] | undefined} */
+let childBunVersion;
+
+/**
+ * Is the `bun` a test starts version `major.minor` or later? Read from that `bun`. Unit 40: Bun 1.5.0 changed what its
+ * report holds and what its timers do, so some tests expect one thing before it and another from it on; both are pinned.
+ * @param {number} major @param {number} minor
+ * @returns {boolean}
+ */
+function childBunIs(major, minor) {
+  if (childBunVersion === undefined) {
+    const { spawnSync } = require('node:child_process');
+    const r = spawnSync('bun', ['--version'], { encoding: 'utf8' });
+    const m = /^(\d+)\.(\d+)\./.exec(String(r.stdout));
+    if (!m) throw new Error(`cannot read the version of bun on this host: ${r.error?.message ?? r.stdout + r.stderr}`);
+    childBunVersion = [Number(m[1]), Number(m[2])];
+  }
+  return childBunVersion[0] > major || (childBunVersion[0] === major && childBunVersion[1] >= minor);
+}
+
+module.exports = { childBunIs, plainReporterEnv, REPORTER_HOST_VARS, NODE_TEST, isolationNoneFlag, stripTypesFlags, childNode };

@@ -113,7 +113,6 @@ const PENDING = 'setInterval(() => {}, 60000).unref();';
 const HEAD = "const t = require('node:test');\n";
 
 for (const mode of NODE_MODES) {
-  if (mode === 'isolation none' && childNode()[0] < 23) continue;
   test(`E5 (a) on ${mode}: a step that removes every exit listener keeps the judge: the manifest is placed, a timer left pending and a later exit with 0 are red`, LIMIT, () => {
     green('removed', runNode(mode, call(REMOVE)), 'passed,passed');
     const timer = runNode(mode, call(`${REMOVE} ${PENDING}`));
@@ -150,7 +149,6 @@ test('E5 (a) on Node: a test file that adds the saved exit listeners again after
 const EMIT = "t.test('a test of an exit handler', () => { process.emit('exit', 0); });\n";
 
 for (const mode of NODE_MODES) {
-  if (mode === 'isolation none' && childNode()[0] < 23) continue;
   test(`E5 (a) on ${mode}: an exit event the test file emitted by hand does not use up the judge: a later exit with 0 is red`, LIMIT, () => {
     const early = runNode(mode, HEAD + EMIT + call('process.exit(0);'));
     assert.notStrictEqual(early.status, 0, `an exit with 0 while a scenario runs must be red:\n${early.out}`);
@@ -164,7 +162,6 @@ for (const mode of NODE_MODES) {
 // queueMicrotask found as the runner loaded. Left set, a later exit call would be read as one made by a listener, and a
 // selection in which no scenario ran would end green.
 for (const mode of NODE_MODES) {
-  if (mode === 'isolation none' && childNode()[0] < 23) continue;
   test(`E5 (a) on ${mode}: after a hand-made exit event a later exit with 0 is an exit call like any other: a selection that ran no scenario is red`, LIMIT, () => {
     const body = `${HEAD}t('own', () => { globalThis.queueMicrotask = () => {}; process.emit('exit', 0); });\n`
       + `t('leave', () => { process.exit(0); });\n${call()}`;
@@ -183,7 +180,6 @@ const runWay = (way, body) => (way === 'Bun' || way === 'Deno' ? run(way, body) 
 const WAY_NAME = (/** @type {string} */ way) => (way === 'Bun' ? 'Bun through the check' : way);
 
 for (const way of WAYS) {
-  if (way === 'isolation none' && childNode()[0] < 23) continue;
   const opts = { ...LIMIT, skip: way === 'Deno' && DENO_SKIP };
   test(`E5 (a) on ${WAY_NAME(way)}: an exit event emitted by hand judges nothing: in a step, and at the top of the file around the call, the run is 0, placed, with no line`, opts, () => {
     for (const [what, body] of [['in a step', call(BY_HAND)], ['before and after the call', `${BY_HAND}\n${call()}${BY_HAND}\n`]]) {
@@ -207,7 +203,6 @@ for (const way of WAYS) {
 // The mark that the process is ending is not set by a hand-made event. It is read by the wrapper of `process.exit`
 // alone, so it shows where the test file replaced that function before the call: a call of the stand-in ends nothing.
 for (const mode of NODE_MODES) {
-  if (mode === 'isolation none' && childNode()[0] < 23) continue;
   test(`E5 (a) on ${mode}: after a hand-made exit event a call of a process.exit the test file replaced leaves the run's code alone`, LIMIT, () => {
     const r = runNode(mode, `process.exit = () => {};\n${call(`${BY_HAND} process.exit(3);`)}`);
     green('a stand-in for process.exit', r, 'passed,passed');
@@ -217,7 +212,6 @@ for (const mode of NODE_MODES) {
 // Where a runtime has no `process._exiting`, the judge runs at a hand-made event and the microtask takes its marks back
 // (the first review's F1). Taken away here to hold that road.
 for (const mode of NODE_MODES) {
-  if (mode === 'isolation none' && childNode()[0] < 23) continue;
   test(`E5 (a) on ${mode}: with no process._exiting the marks of a hand-made event are taken back: a later exit with 0 is an exit call like any other`, LIMIT, () => {
     const body = `delete process._exiting;\n${HEAD}t('own', () => { globalThis.queueMicrotask = () => {}; process.emit('exit', 0); });\n`
       + `t('leave', () => { process.exit(0); });\n${call()}`;
@@ -230,7 +224,6 @@ for (const mode of NODE_MODES) {
 const UNMARK = "process.on('exit', () => { process._exiting = false; });\n";
 
 for (const mode of NODE_MODES) {
-  if (mode === 'isolation none' && childNode()[0] < 23) continue;
   test(`E5 (a) on ${mode}: behind an earlier listener that writes process._exiting = false, an exit with 0 in a step is red and an honest run is placed`, LIMIT, () => {
     const early = runNode(mode, UNMARK + call('', 'process.exit(0);'));
     assert.notStrictEqual(early.status, 0, `must be red:\n${early.out}`);
@@ -243,7 +236,6 @@ for (const mode of NODE_MODES) {
 // process.exit(0) in a definer stays red (test/exit-before-end.test.js, "D175 on Node: an exit with 0 inside a definer,
 // before the call has registered anything, is red and the older manifest stays").
 for (const way of WAYS) {
-  if (way === 'isolation none' && childNode()[0] < 23) continue;
   test(`E5 (a) on ${WAY_NAME(way)}: an exit event emitted by hand inside a definer judges nothing: 0, placed, with no line`, { ...LIMIT, skip: way === 'Deno' && DENO_SKIP }, () => {
     const r = runWay(way, `runFeatures('features', { a: (r) => { ${BY_HAND} r.define(/^a$/, () => {}); r.define(/^b$/, () => {}); } }, ${OPTS});\n`);
     green('in a definer', r, 'passed,passed');
@@ -266,7 +258,6 @@ for (const way of /** @type {const} */ (['node --test', 'node <file>', 'Deno']))
 const EARLIER = (what) => `process.on('exit', () => { ${what} });\n`;
 
 for (const mode of NODE_MODES) {
-  if (mode === 'isolation none' && childNode()[0] < 23) continue;
   test(`E5 (b) on ${mode}: an earlier listener that calls process.exit() keeps the judge: placed on a clean run, red with a timer pending, whether it exits with 0 or with no code`, LIMIT, () => {
     green('clean', runNode(mode, EARLIER('process.exit();') + call()), 'passed,passed');
     green('clean, exit(0)', runNode(mode, EARLIER('process.exit(0);') + call()), 'passed,passed');
@@ -315,7 +306,6 @@ function cutBehind(what, r, clause) {
 }
 
 for (const mode of NODE_MODES) {
-  if (mode === 'isolation none' && childNode()[0] < 23) continue;
   test(`E5 (b) on ${mode}: a caught refusal, a step with no definition and a failed scenario of a bound stub are red behind an earlier process.exit(0); an honest run is green`, LIMIT, () => {
     for (const [what, body, clause] of BEHIND) cutBehind(what, runNode(mode, HEAD + EARLIER('process.exit(0);') + body), clause);
     const honest = runNode(mode, HEAD + EARLIER('process.exit(0);') + boundFailure(''));
@@ -377,7 +367,6 @@ const UNMET_FEATURE = { 'a.feature': 'Feature: A\n  @needs:box\n  Scenario: one\
 const nothingRan = (r) => r.out.split('\n').filter((l) => /gherkin-node-test: .*(ran no scenario|no scenario to run|no scenario ran)/.test(l));
 
 for (const mode of NODE_MODES) {
-  if (mode === 'isolation none' && childNode()[0] < 23) continue;
   test(`E2 on ${mode}: a mistyped name filter, a skip pattern that leaves nothing and an all-unmet run are red with their line; a filter that matches stays green`, LIMIT, () => {
     for (const [what, body, extra] of /** @type {[string, string, Record<string, any>][]} */ ([
       ['a mistyped filter', call(), { flags: ['--test-name-pattern=onne'] }],
@@ -394,7 +383,6 @@ for (const mode of NODE_MODES) {
 }
 
 for (const mode of /** @type {NodeMode[]} */ (['node <file>', 'isolation none', ...(NODE_24 ? ['Node 24 <file>'] : [])])) {
-  if (mode === 'isolation none' && childNode()[0] < 23) continue;
   test(`E2 on ${mode}: a mistyped filter given in NODE_OPTIONS, with no manifest, is red`, LIMIT, () => {
     const r = runNode(mode, call('', '', '{}'), { env: { NODE_OPTIONS: '--test-name-pattern=onne' } });
     assert.notStrictEqual(r.status, 0, `must be red:\n${r.out}`);
@@ -403,7 +391,7 @@ for (const mode of /** @type {NodeMode[]} */ (['node <file>', 'isolation none', 
 }
 
 // The one run that E2 turns from 0 to 1, named for the release notes: with the default isolation it is red already.
-test('E2 on isolation none: a filter that matches a scenario of one of two test files is red for the other (it was 0)', { ...LIMIT, skip: childNode()[0] < 23 }, () => {
+test('E2 on isolation none: a filter that matches a scenario of one of two test files is red for the other (it was 0)', LIMIT, () => {
   const entry = (/** @type {string} */ dir, /** @type {string} */ step) => `runFeatures('${dir}', { x: (r) => { r.define(/^${step}$/, () => {}); } }, {});\n`;
   const r = runCase('Node', {
     features: {}, body: '', entries: { one: entry('first', 'a'), other: entry('second', 'c') },
@@ -431,19 +419,157 @@ const SKIPPER = `const nt = require('node:test');\nconst w = Object.assign((n, f
 const DEFS = '{ a: (r) => { r.define(/^a$/, () => {}); r.define(/^b$/, () => {}); } }';
 const skipCall = (/** @type {string} */ opts) => `bound.runFeatures(require('node:path').join(__dirname, 'features'), ${DEFS}, ${opts});\n`;
 
-for (const mode of /** @type {NodeMode[]} */ (['node --test', ...(NODE_24 ? ['Node 24'] : []), 'node <file>', ...(childNode()[0] >= 23 ? ['isolation none'] : [])])) {
+for (const mode of /** @type {NodeMode[]} */ (['node --test', ...(NODE_24 ? ['Node 24'] : []), 'node <file>', 'isolation none'])) {
   test(`E1 on ${mode}: beside a failing todo test a pending timer and a test-file skip are red, with their line; a clean run stays green`, LIMIT, () => {
     const timer = runNode(mode, TODO + call(PENDING));
     assert.notStrictEqual(timer.status, 0, `a pending timer beside a todo must be red:\n${timer.out}`);
     assert.strictEqual(lines(timer, 'pending-timer').length, 1, timer.out);
     for (const [what, body] of [['at the top level', SKIPPER + skipCall(OPTS)], ['inside a describe', `${SKIPPER}nt.describe('d', () => { ${skipCall(OPTS)} });\n`]]) {
       const skip = runNode(mode, TODO + body);
-      assert.notStrictEqual(skip.status, 0, `a test-file skip ${what} beside a todo must be red:\n${skip.out}`);
+      // Unit 41, README `failing-todo`: on Node 22 under `node --test` the red of a `describe` is lost beside a failing
+      // todo test: the line is printed and the run ends 0 (Node's own, redFromHook in index.js).
+      if (what === 'inside a describe' && mode === 'node --test' && childNode()[0] < 24) assert.strictEqual(skip.status, 0, `Node 22 ends 0 here:\n${skip.out}`);
+      else assert.notStrictEqual(skip.status, 0, `a test-file skip ${what} beside a todo must be red:\n${skip.out}`);
       assert.strictEqual(lines(skip, 'untagged-skip').length, 1, `${what}:\n${skip.out}`);
     }
     green('clean beside a todo', runNode(mode, TODO + call()), 'passed,passed');
   });
 }
+
+// Unit 41: on Node 22 a `describe` whose end hook throws ends `node --test` with 0, so the runner throws nothing there
+// (redFromHook). The later hook of the block then runs on Node 22.
+const NT = "require('node:test')";
+const UNMET_CALL = `runFeatures('features', { a: (r) => { r.define(/^a$/, () => {}); } }, { manifest: ${JSON.stringify(MANIFEST)}, needs: [require(${INDEX}).need('box', 'These scenarios need a box, and this host has none.', () => false)] });\n`;
+/** Each red judged in the end hook of the call's own `describe`: what the line says, the head of the file, the call, the run's extras. */
+const DESCRIBE_REDS = /** @type {[string, string, string, Record<string, any>][]} */ ([
+  ['error[untagged-skip]', SKIPPER, skipCall(OPTS), {}],
+  ['error[pending-timer]', '', call(PENDING), {}],
+  ['left no scenario to run', '', call(), { flags: ['--test-skip-pattern=::'] }],
+  ['error[all-unmet]', '', UNMET_CALL, { features: UNMET_FEATURE }],
+]);
+const inDescribe = (/** @type {string} */ made, /** @type {string} */ later = '') => `${NT}.describe('d', () => { ${made} ${later} });\n`;
+const said = (/** @type {{ out: string }} */ r, /** @type {string} */ text) => r.out.split('\n').filter((l) => /gherkin-node-test: /.test(l) && l.includes(text)).length;
+/** The hooks that undo an exit code later than any hook can set it. */
+const UNDONE_AT_THE_EXIT = [
+  "process.on('exit', () => { process.exitCode = 0; });", "process.on('exit', () => process.exit(0));", "process.removeAllListeners('exit'); process.exitCode = 0;",
+];
+/** @param {string} what @param {{ status: number | null, out: string, manifest: string | null }} r */
+function redAndKept(what, r) {
+  assert.ok(r.status !== 0 && r.status !== null, `${what}: must be red:\n${r.out}`);
+  assert.strictEqual(placed(r.manifest), 'older', `${what}: the older manifest stays:\n${r.out}`);
+}
+
+for (const mode of /** @type {NodeMode[]} */ (['node --test', 'node <file>', 'isolation none'])) {
+  test(`unit 41 on ${mode}: a call inside a describe with a test-file skip, a pending timer, a filter that leaves no scenario or every scenario unmet is red with one line, also where a later end hook of the block ends the process with 0 or sets that code, or an exit listener registered after the call does`, LIMIT, () => {
+    for (const later of ['', `${NT}.after(() => process.exit(0));`, `${NT}.after(() => { process.exitCode = 0; });`]) {
+      for (const [text, head, made, extra] of DESCRIBE_REDS) {
+        const r = runNode(mode, head + inDescribe(made, later), extra);
+        const what = `${text}, ${later || 'no later hook'}`;
+        redAndKept(what, r);
+        // A skip outside `node --test` is judged at the exit: where the later hook's exit comes first, the one line is `early-exit`'s (D61).
+        assert.strictEqual(said(r, text) + (later.includes('exit(0)') ? said(r, 'error[early-exit]') : 0), 1, `${what}:\n${r.out}`);
+      }
+    }
+    // The README's `later-exit-listener` names a skip under the other two modes; the reds of a hook are kept in all three.
+    for (const [text, head, made, extra] of DESCRIBE_REDS) {
+      if (mode !== 'node --test' && (text === 'error[untagged-skip]' || childNode()[0] >= 24)) continue;
+      for (const later of UNDONE_AT_THE_EXIT.slice(0, 2)) redAndKept(`${text}, after the call: ${later}`, runNode(mode, `${head}${inDescribe(made)}${later}\n`, extra));
+    }
+  });
+
+  // First review, F1. A filter outside `node --test` ends 0 here on Node 24 and later, before this unit too: not asked there.
+  test(`unit 41 on ${mode}: a red judged inside a describe stays red where an exit listener registered before the runner exits with 0`, LIMIT, () => {
+    for (const [text, head, made, extra] of DESCRIBE_REDS) {
+      if (mode !== 'node --test' && childNode()[0] >= 24 && text === 'left no scenario to run') continue;
+      const r = runNode(mode, EARLIER('process.exit(0);') + head + inDescribe(made), extra);
+      redAndKept(text, r);
+      assert.ok(said(r, text) + said(r, 'error[early-exit]') > 0, r.out);
+    }
+  });
+}
+
+// First review, F2 and F3: with no child process of `node --test` a throw in the hook of a `describe` loses nothing, and
+// it keeps the later hooks of the block from running; under `node --test` they run, and the red is set after them.
+// A skip outside `node --test` is judged at the exit on every Node, so it is asked of `node --test` alone.
+for (const mode of /** @type {NodeMode[]} */ (['node --test', 'node <file>', 'isolation none'])) {
+  test(`unit 41 on ${mode}: a red judged inside a describe stays red where a later end hook of the block adds an exit listener that sets the code to 0 or exits with 0, or removes the exit listeners, and where the hook then exits with 0`, LIMIT, () => {
+    for (const later of [...UNDONE_AT_THE_EXIT, ...UNDONE_AT_THE_EXIT.map((l) => `${l} process.exit(0);`)]) {
+      for (const [text, head, made, extra] of mode === 'node --test' ? DESCRIBE_REDS : DESCRIBE_REDS.slice(1)) {
+        const r = runNode(mode, head + inDescribe(made, `${NT}.after(() => { ${later} });`), extra);
+        redAndKept(`${text}, ${later}`, r);
+        assert.strictEqual(said(r, text) + said(r, 'error[early-exit]'), 1, `${text}, ${later}:\n${r.out}`);
+      }
+    }
+  });
+}
+
+// First review, F3 and F4: what Node 22 loses under `node --test`, declared in the README (`end-hook-after-skip`,
+// `failing-todo`). The line is printed and the run ends 0; Node 24 is red for each.
+test('declared limit on Node 22 under node --test: a red judged inside a describe ends 0 with its line where a later end hook of that describe or an end hook of another one throws, and beside a failing todo test; Node 24 is red', LIMIT, () => {
+  const mine = `${NT}.after(() => { throw new Error('mine'); });`;
+  for (const [text, head, made, extra] of DESCRIBE_REDS) {
+    for (const [what, body] of [
+      ['a later end hook throws', inDescribe(made, mine)],
+      ['an end hook of another describe throws', `${inDescribe(made)}${NT}.describe('other', () => { ${NT}.test('x ::', () => {}); ${mine} });\n`],
+      ['beside a failing todo', `${inDescribe(made)}${NT}.test('later', { todo: true }, () => { throw new Error('not yet'); });\n`],
+    ]) {
+      const r = runNode('node --test', head + body, extra);
+      assert.strictEqual(r.status, childNode()[0] < 24 ? 0 : 1, `${text}, ${what}:\n${r.out}`);
+      assert.strictEqual(said(r, text), 1, `${text}, ${what}:\n${r.out}`);
+      assert.strictEqual(placed(r.manifest), 'older', `${text}, ${what}:\n${r.out}`);
+    }
+  }
+});
+
+// First review, F5.
+test('unit 41 on node --test: a red judged inside a describe stays red where a step left globalThis.process replaced by a copy', LIMIT, () => {
+  const COPY = 'if (process.on) globalThis.process = { ...process, env: process.env };';
+  for (const [text, head, made] of [
+    ['error[untagged-skip]', SKIPPER, skipCall(OPTS).replace('/^a$/, () => {}', `/^a$/, () => { ${COPY} }`)],
+    ['error[pending-timer]', '', call(`${PENDING} ${COPY}`)],
+  ]) {
+    assert.ok(made.includes(COPY), 'the step makes the copy');
+    const r = runNode('node --test', head + inDescribe(made));
+    redAndKept(text, r);
+    assert.strictEqual(said(r, text), 1, r.out);
+  }
+});
+
+for (const mode of /** @type {NodeMode[]} */ (['node <file>', 'isolation none'])) {
+  test(`unit 41 on ${mode}: after a red judged inside a describe by a hook that throws, no later end hook of the block runs, on Node 22 as on 24`, LIMIT, () => {
+    for (const [text, head, made, extra] of DESCRIBE_REDS.slice(1)) {
+      const r = runNode(mode, head + inDescribe(made, `${NT}.after(() => { console.log('LATER HOOK'); });`), extra);
+      redAndKept(text, r);
+      assert.ok(said(r, text) === 1 && !r.out.includes('LATER HOOK'), `${text}:\n${r.out}`);
+    }
+  });
+}
+
+test('unit 41 on node <file>: where a red was judged inside a describe, an exit with a failure code in a later end hook of the file keeps its code', LIMIT, () => {
+  for (const [text, head, made, extra] of DESCRIBE_REDS.slice(1)) {
+    const r = runNode('node <file>', `${head}${inDescribe(made)}${NT}.after(() => process.exit(3));\n`, extra);
+    redAndKept(text, r);
+    assert.strictEqual(r.status, 3, `${text}:\n${r.out}`);
+  }
+});
+
+// First review, F6: one exit listener for the process, however many calls are red.
+test('unit 41 on isolation none: twelve test files whose call inside a describe a filter leaves without a scenario are red, with no warning of too many exit listeners', LIMIT, () => {
+  const entries = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`f${i}`, inDescribe(`${call('', '', '{}')} ${NT}.test('sibling', () => {});`)]));
+  const r = runCase('Node', { features: { 'a.feature': FEATURE }, body: '', entries, args: [isolationNoneFlag(), '--test-name-pattern=sibling'] });
+  assert.notStrictEqual(r.status, 0, r.out);
+  assert.strictEqual(said(r, 'sibling'), 12, r.out);
+  assert.ok(!r.out.includes('MaxListenersExceededWarning'), r.out);
+});
+
+// First review, F7: a skip beside checks that the test file skipped too, then a hook that exits with 0.
+test('unit 41 on node --test: a call inside a describe of which a scenario and every check are skipped by the test file is red with the skip line alone where a later end hook of the block exits with 0', LIMIT, () => {
+  const head = SKIPPER.replace(/n\.endsWith\([^)]*\)/, "!n.endsWith('one')");
+  assert.notStrictEqual(head, SKIPPER);
+  const r = runNode('node --test', head + inDescribe(skipCall(OPTS), `${NT}.after(() => process.exit(0));`));
+  redAndKept('the skip', r);
+  assert.deepStrictEqual([said(r, 'error[untagged-skip]'), said(r, 'error[early-exit]')], [1, 0], r.out);
+});
 
 // The trial's three honest runs, which the unrepaired form turned red.
 test('E1 control on Node: a bound call whose step leaves a timer that then fires stays green and placed', LIMIT, () => {
@@ -884,8 +1010,8 @@ test('unit 39 on Bun: in a run red by untagged-skip, an end hook the test file r
   }
 });
 
-// The pending-timer judgement turns a Bun run red by `process.exitCode` alone, which a later end hook of the file can
-// set back: there the listeners keep running, and the exit judge sets it again.
+// With a manifest asked for, the pending-timer judgement turns a Bun run red by `process.exitCode` alone, which a later end
+// hook of the file can set back: there the listeners keep running, and the exit judge sets it again. With none the hook fails.
 for (const bun of /** @type {const} */ (['plain', 'check'])) {
   // With a manifest the placing judges the timers, inside the last scenario; with none, the runner's end hook does.
   test(`unit 39 on ${bun === 'check' ? 'Bun through the check' : 'plain Bun'}: a pending timer stays red although a later end hook sets process.exitCode = 0, with a manifest asked for and with none`, LIMIT, () => {

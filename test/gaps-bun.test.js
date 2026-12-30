@@ -13,7 +13,7 @@
 //  a worker of the kind Bun cannot report on (the browser kind) : test/unreported-worker.test.js : executeSteps on Bun, a declared limit: a step starts a worker of the kind Bun cannot report on: green, no line
 //  an end hook registered after the call that clears a timer runs after the judgement (row 11) : test/pending-timers-end.test.js : row 11 on Bun, a declared limit: the judgement comes before an end hook registered after the call, which clears the timer too late
 //  a check killed with SIGKILL leaves its run folder; the run goes on and writes only its pending file : test/bun-check.test.js : a check killed with SIGKILL while Bun runs: the run goes on, its pending file stays as its record, nothing is placed, and the run folder is left (a declared limit)
-//  a failure between tests in a file that claims nothing, beside a scenario that failed as recorded, is hidden (A8) : test/bun-check-table.test.js : the declared gap (A8): a failure between tests beside a scenario that failed as recorded agrees, and the manifest is placed
+//  a test file that does not parse (before Bun 1.5.0: any failure between tests) and claims nothing, beside a scenario that failed as recorded, is hidden (A8) : test/bun-check-table.test.js : the declared gap (A8): a failure between tests beside a scenario that failed as recorded agrees, and the manifest is placed
 //  a failure whose message Bun rewrites cannot be told from the scenario's own : test/bun-check-table.test.js : a row "failed" whose message the runner could not tell in advance (null): agrees, a declared limit
 //  without the check: a run of one test file by path is judged; a test file that skips every title is green : test/file-skips-full-run.test.js : declared limit (D160): Bun without the check cannot tell a run of one test file by path from a full run, so it is judged
 //  without the check, a skip with a manifest is green : test/file-skips-full-run.test.js : declared limit (D161): plain Bun without the check, a test file that skips every title with a manifest is green
@@ -32,11 +32,11 @@
 // Gaps whose new test is here:
 //  unit 37 (D177's exception): a bunfig.toml that spells the `preload` key with an escape gets the exception, and an exit in that preload ends 0
 //  unit 39 (`bun-refusal-exit-listener`): on Bun an exit listener that sets the code to 0 hides every red of a run with a refusal or a folder fault
-//  unit 39 (`bun-timer-exit-listener`): on Bun a later exit listener that sets the code to 0 hides a run with a pending timer
-//  unit 37 (E35): a fake timer left pending is red (`pending-timer`) through the check and green on Node and Deno
+//  unit 39 (`bun-timer-exit-listener`), closed by unit 40: on Bun a later exit listener that sets the code to 0 hid a run with a pending timer
+//  unit 37 (E35), closed by Bun 1.5.0 (unit 40): a fake timer left pending is red (`pending-timer`) through the check and green on Node and Deno
 //  an explicit exit in a user end hook hides a test-file skip on Bun without the check (second read, item 2; the older test of that name runs Node only)
 //  a failing worker of the browser kind is not reported by Bun (D97, D126; second read, item 2: the test D126 asks for)
-//  a static ESM import of node:timers or node:timers/promises is not shared with the CommonJS object, so a timer set through it is not counted (first review, F4)
+//  closed by Bun 1.5.0 (unit 40): a static ESM import of node:timers or node:timers/promises is not shared with the CommonJS object, so a timer set through it is not counted (first review, F4)
 //  Bun prints no line for a passing test under a coding agent's variable (the README's line `reporter-output`); the passing scenarios are read from its JUnit report
 //  a failing plain test in another test file of the run withholds the manifest through the check, where Node, Deno and vitest place it (the README's line `bun-other-file-red`; unit 30b)
 //  an exit with 0 between scenarios, before every scenario has run, is not judged on Bun without the check: green, no line (the README's line `exit-before-end`; D175, unit 33)
@@ -47,7 +47,7 @@ const path = require('node:path');
 const { run } = require('../fixtures/verdict/spawn');
 const { run: runPending } = require('../fixtures/pending/spawn');
 const { closed } = require('./gaps/closed');
-const { plainReporterEnv } = require('../fixtures/child-env');
+const { plainReporterEnv, childBunIs } = require('../fixtures/child-env');
 const { runStaticEsm } = require('./gaps/esm-case');
 const { runCase } = require('../fixtures/needs/spawn');
 const { skipBody, MANIFEST, SEED } = require('../fixtures/needs/skipcase');
@@ -80,9 +80,11 @@ test('Bun gap "reporter output under a coding agent\'s variable": under a coding
 });
 
 for (const mod of /** @type {const} */ (['node:timers/promises', 'node:timers'])) {
-  test(`Bun gap "ESM import of ${mod}": a timer set through a static import is not counted (green, no line); the same file on Node is (red, the control)`, { timeout: 120000 }, () => {
+  test(`Bun gap "ESM import of ${mod}", closed by Bun 1.5.0: a timer set through a static import is counted (red); before 1.5.0 it is not (green, no line); the same file on Node is (red, the control)`, { timeout: 120000 }, () => {
     const bun = runStaticEsm('Bun', mod);
-    assert.ok(bun.status === 0 && !bun.counted,
+    // Unit 40: Bun 1.5.0 renews an ES module's import of a runtime module when the runner wraps its functions, as Node does.
+    if (childBunIs(1, 5)) assert.ok(bun.status !== 0 && bun.counted, bun.out);
+    else assert.ok(bun.status === 0 && !bun.counted,
       `${closed(`ESM import of ${mod}`, 'a timer set through an ESM import of node:timers is not counted on Bun')}\n${bun.out}`);
     const node = runStaticEsm('Node', mod);
     assert.ok(node.status !== 0 && node.counted, `the control: the same file on Node:\n${node.out}`);
@@ -188,9 +190,16 @@ test('Bun gap "an escaped preload key": beside --pass-with-no-tests and no test 
   assert.ok(r.status === 0, `${closed('an escaped preload key', 'a preload key spelled with an escape is not seen by the check')}\n${r.out}`);
 });
 
-test('Bun gap "a fake timer left pending": red through the check, green on Node and on Deno', { timeout: 280000 }, () => {
+test('Bun gap "a fake timer left pending", closed by Bun 1.5.0: green through the check, as on Node and on Deno, and red before 1.5.0; a real timer under fake ones stays red', { timeout: 280000 }, () => {
   const bun = u.on('Bun', u.call('', "require('bun:test').jest.useFakeTimers(); setTimeout(() => {}, 50);"));
-  assert.ok(bun.status !== 0 && bun.out.includes('error[pending-timer]'), `${closed('a fake timer left pending', 'Bun judges a timer its own fake timers hold')}\n${bun.out}`);
+  // Unit 40: Bun 1.5.0 puts functions of its own in the globals' place while fake timers are on, as Node and Deno do.
+  if (childBunIs(1, 5)) assert.ok(bun.status === 0 && !bun.out.includes('error[pending-timer]') && bun.manifest !== u.SEED, bun.out);
+  else assert.ok(bun.status !== 0 && bun.out.includes('error[pending-timer]'), `${closed('a fake timer left pending', 'Bun judges a timer its own fake timers hold')}\n${bun.out}`);
+  // Set before the fake timers, or through `node:timers`, which Bun 1.5.0 leaves real: counted on both.
+  for (const body of ["setTimeout(() => {}, 5000); require('bun:test').jest.useFakeTimers();", "require('bun:test').jest.useFakeTimers(); require('node:timers').setTimeout(() => {}, 5000);"]) {
+    const real = u.on('Bun', u.call('', body));
+    assert.ok(real.status !== 0 && real.out.includes('error[pending-timer]'), `${body}\n${real.out}`);
+  }
   for (const rt of /** @type {const} */ (['Node', 'Deno'])) {
     const r = u.on(rt, u.call('', "require('node:test').mock.timers.enable(); setTimeout(() => {}, 50);"));
     assert.ok(r.status === 0 && !r.out.includes('error[pending-timer]'), `${closed('a fake timer left pending', `${rt} does not judge a timer the runtime's fake timers hold`)}\n${r.out}`);
@@ -227,7 +236,15 @@ test('Bun gap "bun-refusal-exit-listener", the rest of the run: a refusal nobody
   hidden('bun-refusal-exit-listener', 'a failing test in another file', (l) => ({ a: `${l}try { ${REFUSED} } catch {}\n${OWN_TEST}`, b: OWN_RED }), /FIXTURE: own red/);
 });
 
-// Unit 39: the pending-timer judgement is red by the exit code alone, so there the runner makes Bun run the listeners.
-test('Bun gap "bun-timer-exit-listener": beside a pending timer, a listener registered after the runner that sets process.exitCode = 0 ends 0, plain and through the check; without the listener the run is red (the control)', { timeout: 280000 }, () => {
-  hidden('bun-timer-exit-listener', 'a pending timer', (l) => ({ a: `runFeatures('features', { a: (r) => { r.define(/^a$/, () => { setInterval(() => {}, 60000).unref(); }); r.define(/^b$/, () => {}); } }, {});\n${l}` }), /error\[pending-timer\]/);
+// Unit 39 declared this gap (`bun-timer-exit-listener`): the runner made Bun run the listeners. Unit 40 closed it: the end
+// hook fails by itself. Beside a refusal, a folder fault or `node:test` the listeners run, and hide this red too.
+test('Bun, closed by unit 40: beside a pending timer, a listener registered after the runner that sets process.exitCode = 0 hides nothing, plain and through the check, in this test file or another, beside a failing test of your own too', { timeout: 280000 }, () => {
+  const pending = "runFeatures('features', { a: (r) => { r.define(/^a$/, () => { setInterval(() => {}, 60000).unref(); }); r.define(/^b$/, () => {}); } }, {});\n";
+  for (const [what, entries] of /** @type {[string, Record<string, string>][]} */ ([
+    ['the same file', { a: pending + SETS_0 }], ['another file', { a: pending, b: OWN_TEST + SETS_0 }], ['a failing test', { a: pending + OWN_RED + SETS_0 }],
+  ])) for (const bun of /** @type {const} */ (['plain', 'check'])) {
+    const r = u.on('Bun', '', { bun, entries });
+    assert.ok(r.status !== 0 && /error\[pending-timer\]/.test(r.out), `${what}, ${bun}:\n${r.out}`);
+  }
+  hidden('bun-refusal-exit-listener', 'a pending timer beside a caught refusal', (l) => ({ a: pending + l, b: `try { ${REFUSED} } catch {}\n${OWN_TEST}` }), /error\[pending-timer\]/);
 });

@@ -77,8 +77,9 @@ const REFUSED = new Map([
   ...['--help', '-h', '--version', '-v'].map((o) => /** @type {[string, { why: string, fix: string }]} */ ([o, {
     why: 'which makes Bun print and run no test', fix: 'Run bun test --help or bun --version directly.' }])),
   ['--test-worker', { why: 'an option Bun keeps for its own workers', fix: 'Leave it out.' }],
-  ['--config', { why: 'and Bun 1.4.4 reads a configuration only when it is written --config=<file>', fix: 'Write it as --config=<file>.' }],
-  ['-c', { why: 'and Bun 1.4.4 reads a configuration only when it is written --config=<file>', fix: 'Write it as --config=<file>.' }],
+  // Bun 1.4.5 ignores -c=<file> and 1.5.0 reads it (measured, unit 40): one spelling, which every Bun reads.
+  ['--config', { why: 'and the check takes a configuration only when it is written --config=<file>', fix: 'Write it as --config=<file>.' }],
+  ['-c', { why: 'and the check takes a configuration only when it is written --config=<file>', fix: 'Write it as --config=<file>.' }],
   ['--', { why: 'after which the check cannot tell an option from a test path', fix: 'Leave it out.' }],
 ]);
 
@@ -370,6 +371,15 @@ function readBunConfig(text) {
 // <skipped />, a todo <skipped message="TODO" />. Attributes are
 // XML-escaped (&quot; &amp; &lt; &gt; &apos; and numeric references such as
 // &#10;). Anything else is refused as unreadable.
+//
+// Bun 1.5.0 (measured, unit 40) also lists: a failure that came while no test
+// ran, as a <testcase name="(unhandled error)"> with no `line` (every test and
+// hook of a test file has one, or "(unnamed)" for its name); a try that a
+// retry made good, as <flakyFailure> in a passing <testcase>, and the tries
+// after the first of a failing one as <rerunFailure>: neither is the test's
+// result. A test file that registers no test, or does not parse, is a
+// <testsuite> with no <testcase>, where 1.4.5 leaves it out, or writes no
+// report at all when no other file has one.
 
 /** @param {string} s */
 function decodeXml(s) {
@@ -385,7 +395,7 @@ function decodeXml(s) {
 /**
  * The test cases of a report.
  * @param {string} xml
- * @returns {{ file: string, name: string, result: 'pass' | 'failure' | 'skipped' | 'todo', message: string | null }[]}
+ * @returns {{ file: string, name: string, result: 'pass' | 'failure' | 'skipped' | 'todo', message: string | null, between: boolean }[]}
  */
 function parseJunit(xml) {
   const token = /<\?[^?]*\?>|<!--[\s\S]*?-->|<(\/?)([A-Za-z][\w:.-]*)((?:\s+[\w:.-]+="[^"]*")*)\s*(\/?)>|[^<]+/y;
@@ -412,7 +422,7 @@ function parseJunit(xml) {
   if (stack.length !== 1) throw new Error(`<${stack[stack.length - 1].name}> is not closed`);
   const roots = stack[0].children;
   if (roots.length !== 1 || roots[0].name !== 'testsuites') throw new Error('it holds no single <testsuites>');
-  /** @type {{ file: string, name: string, result: 'pass' | 'failure' | 'skipped' | 'todo', message: string | null }[]} */
+  /** @type {ReturnType<typeof parseJunit>} */
   const cases = [];
   /** @param {any} el @param {string} file */
   const walk = (el, file) => {
@@ -424,12 +434,25 @@ function parseJunit(xml) {
         const failed = c.children.find((/** @type {any} */ x) => x.name === 'failure' || x.name === 'error');
         cases.push({ file: c.attrs.file ?? file, name: c.attrs.name ?? '',
           result: failed ? 'failure' : skipped ? (skipped.attrs.message === 'TODO' ? 'todo' : 'skipped') : 'pass',
-          message: failed?.attrs.message ?? null });
+          message: failed?.attrs.message ?? null,
+          between: c.attrs.name === '(unhandled error)' && c.attrs.line === undefined });
       }
     }
   };
   walk(roots[0], '');
   return cases;
+}
+
+/**
+ * What a report of Bun's holds that lists no test: `nothing`, or only failures `between` tests (an error at load), which
+ * Bun 1.5.0 lists as test cases; null for a report that lists a test, or that cannot be read (nothing is said, as before unit 40).
+ * @param {string} xml @returns {'nothing' | 'between' | null}
+ */
+function listsNoTest(xml) {
+  /** @type {ReturnType<typeof parseJunit>} */
+  let cases;
+  try { cases = parseJunit(xml); } catch { return null; }
+  return cases.length === 0 ? 'nothing' : cases.every((c) => c.between) ? 'between' : null;
 }
 
 // --- The judgement (the table: test/bun-check-table.test.js) ------------------
@@ -533,6 +556,10 @@ function judge(run) {
     if (exit.code === 0 && (report.text === null || (report.config !== null && report.before !== null && report.before === report.after))) {
       say('bun-report-missing', null, { report: rel(report.path), config: report.config === null ? null : rel(report.config),
         folder: report.folder ? null : rel(path.dirname(report.path)) });
+    } else if (exit.code === 0 && report.text !== null) {
+      // Unit 40: the same run on Bun 1.5.0, which writes a report where an older Bun writes none.
+      const empty = listsNoTest(report.text);
+      if (empty !== null) say('bun-report-missing', null, { report: rel(report.path), config: null, folder: null, empty });
     }
     return { lines, place: [], withheld: false };
   }
@@ -601,7 +628,7 @@ function judge(run) {
   }
 
   if (cases !== null) {
-    /** @type {Map<string, { file: string, name: string, result: string, message: string | null, judged?: boolean, explained?: boolean }[]>} */
+    /** @type {Map<string, { file: string, name: string, result: string, message: string | null, between: boolean, judged?: boolean, explained?: boolean }[]>} */
     const byFile = new Map();
     for (const tc of cases) {
       const abs = realSpelling(path.resolve(cwd, tc.file));
@@ -702,10 +729,14 @@ function judge(run) {
     // one test file can fail during another (D94).
     let unexplained = 0;
     for (const [file, entries] of byFile) {
+      // Unit 40: several failures between tests in one file are one line: it names the file, and Bun's output each error.
+      let between = false;
       for (const e of entries) {
         if (e.result !== 'failure' || e.explained) continue;
         unexplained += 1;
-        say('bun-exit-disagrees', null, { code: exit.code, failure: { name: e.name, testFile: rel(file) } });
+        if (e.between && between) continue;
+        between ||= e.between;
+        say('bun-exit-disagrees', null, { code: exit.code, failure: { name: e.name, testFile: rel(file), between: e.between } });
       }
     }
     // Bun's code (part B1, question 8): a failure code is explained only by a
@@ -860,7 +891,9 @@ async function main(argv) {
     const exit = await new Promise((resolve) => {
       /** @type {string | null} */
       let stopped = null;
-      const child = spawn(process.execPath, ['test', `--preload=${preload}`, '--reporter=junit', `--reporter-outfile=${own}`, ...parsed.args],
+      // Unit 40: `[test.reporter] junitSuites = "flat"` of Bun 1.5.0 puts a describe block's name before a test's, and no
+      // scenario inside one is then found. The argument wins over the setting; an older Bun ignores it (measured, 1.4.5).
+      const child = spawn(process.execPath, ['test', `--preload=${preload}`, '--reporter=junit', '--reporter-junit-suites=nested', `--reporter-outfile=${own}`, ...parsed.args],
         { cwd, stdio: 'inherit', env: { ...process.env, [BUN_RUN_ENV]: value } });
       // Part B1, question 2: a signal to the check is passed to Bun; the check
       // then judges nothing, places nothing and ends as the signal asks.

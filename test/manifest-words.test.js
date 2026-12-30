@@ -256,7 +256,8 @@ test('D193 on two shards: a disagreement about the manifest never prints two equ
     fs.writeFileSync(second, fs.readFileSync(second, 'utf8').replace('runFeatures("fx"', 'runFeatures("../fx"'));
     const r = p.run();
     assert.notStrictEqual(r.status, 0, r.out);
-    assert.match(r.out, /disagree about the manifest: m\.ndjson \(a\.vitest-spec\.mjs\) vs sub\/m\.ndjson \(b\.vitest-spec\.mjs\)/, r.out);
+    // Either separator: this line prints with the system's own, and no ruling gives a path in a message a form.
+    assert.match(r.out, /disagree about the manifest: m\.ndjson \(a\.vitest-spec\.mjs\) vs sub[/\\]m\.ndjson \(b\.vitest-spec\.mjs\)/, r.out);
   } finally { p.rm(); }
 });
 
@@ -308,7 +309,8 @@ const NO_RIGHTS = (process.platform === 'win32' || process.getuid?.() === 0) && 
 const DOORS = [
   ['a folder that does not exist', 'gone/m.ndjson', 'ENOENT', () => {}, false],
   ['a read-only folder', 'out/m.ndjson', 'EACCES', (dir) => locked(dir, 'out', 0o555), NO_RIGHTS],
-  ['a folder at the path itself', 'out/m.ndjson', 'EISDIR', (dir) => fs.mkdirSync(path.join(dir, 'out', 'm.ndjson'), { recursive: true }), false],
+  // Windows refuses the rename onto a folder with EPERM, a code the runner waits on there for about 2 seconds.
+  ['a folder at the path itself', 'out/m.ndjson', process.platform === 'win32' ? 'EPERM' : 'EISDIR', (dir) => fs.mkdirSync(path.join(dir, 'out', 'm.ndjson'), { recursive: true }), false],
   ['a file where the folder should be', 'out/m.ndjson', 'ENOTDIR', (dir) => fs.writeFileSync(path.join(dir, 'out'), ''), false],
   ['a folder that may not be entered', 'out/m.ndjson', 'EACCES', (dir) => locked(dir, 'out', 0o000), NO_RIGHTS],
   ['a pending file that cannot be read', 'out/m.ndjson', 'EACCES', (dir) => {
@@ -330,7 +332,7 @@ function locked(dir, name, mode) {
 }
 
 /** @param {string} shown @param {string} code */
-const named = (shown, code) => new RegExp(`(^|gherkin-node-test: |[Ee]rror: )${shown.replace(/\./g, '\\.')}: error\\[manifest-placing-failed\\]: `
+const named = (shown, code) => new RegExp(`(^|gherkin-node-test: |[Ee]rror: )${shown.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}: error\\[manifest-placing-failed\\]: `
   + `the manifest could not be placed when the process ended: [^\\n]*${code}[^\\n]*\\. The run is red\\. Make the manifest's path one `, 'm');
 
 for (const [what, manifest, code, stage, skip] of DOORS) {

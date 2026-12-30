@@ -265,11 +265,11 @@ fills in. The fix is the message's last sentence.
 | `foreign-pending-file` | this file has the name of the manifest's pending file and does not carry the runner's mark, so the runner does not touch it and writes no manifest. Move or remove it. |
 | `no-bun-check` | on Bun the manifest `<path>` is put in place only by the check that follows the tests, and this full run found no check: GNT_BUN_RUN is not set, or does not name a check that is running. Run the tests through gnt-bun-test; if you did, a setup file or preload has cleared GNT_BUN_RUN from the environment. |
 | `bun-report-unchanged` | this report has the same SHA-256 as before the check started Bun, so this run did not write it. No manifest was placed. Make the report path in `<config>` one Bun can write. |
-| `bun-report-missing` | this run wrote no report at `<report>`, the path `<config>` names; the folder `<folder>` does not exist. No manifest was placed. Create the folder or change the path. Or, where `bunfig.toml` names no report path (the default): this run wrote no report at `<report>`, the path the check gave Bun. Or, where the folder exists, after either first sentence: No manifest was placed. Bun writes no report where no test file registers a test, or where the process ends before Bun has written it. Find in Bun's output above why Bun wrote no report. |
+| `bun-report-missing` | this run wrote no report at `<report>`, the path `<config>` names; the folder `<folder>` does not exist. No manifest was placed. Create the folder or change the path. Or, where `bunfig.toml` names no report path (the default): this run wrote no report at `<report>`, the path the check gave Bun. Or, where the folder exists, after either first sentence: No manifest was placed. Bun writes no report where the process ends before Bun has written it, nor, before Bun 1.5.0, where no test file registers a test. Find in Bun's output above why Bun wrote no report. Or, from Bun 1.5.0: the report of this run lists no test: no test file of the run registered one. No manifest was placed. Register a test in a test file, or give the file that holds the tests a name that `bun test` finds. Or, where a test file threw an error while it loaded (one that does not parse gets the sentence before this one): the report of this run lists no test, only a failure between tests: an error thrown while a test file loaded, or work that failed while no test ran. No manifest was placed. Find that error in Bun's output above and fix it. |
 | `bun-report-scenarios-differ` | the report cannot be read as Bun's JUnit report: `<why>`. No manifest was placed. Check that no other run writes this report at the same time, and run the tests again. |
 | `bun-foreign-run` | the pending file carries the run id `<found>`, not this run's `<run>`; another run wrote it. No manifest was placed. Run the tests again, one run at a time. |
 | `bun-start-failed` | the check could not start: `<why>`. `<fix: for example, write the report path in <config> as [test.reporter] junit = "<path>", or leave it out; keep TMPDIR outside the project>` |
-| `bun-exit-disagrees` | Bun ended with code `<code>`, and its report shows a failure that the pending files of this run do not explain. Work left by one test file can fail during another, so no manifest of this run is placed. Fix that failure, or move its test out of this run, and run the tests again. |
+| `bun-exit-disagrees` | Bun ended with code `<code>`, and its report shows a failure that the pending files of this run do not explain. Work left by one test file can fail during another, so no manifest of this run is placed. Fix that failure, or move its test out of this run, and run the tests again. Or, for a failure that came while no test ran, from Bun 1.5.0: its report shows a failure between tests in `<test file>`: an error thrown while the file loaded, or work that failed while no test ran. Before 1.5.0: its report shows no failing test that the pending files of this run explain: a failure came between tests. Both end: Find that error in Bun's output above and fix it. |
 | `bun-report-disagrees` | the report shows a failure for "`<name>`" in `<test file>` with the message "`<message>`", and the runner recorded that scenario failing with "`<message>`". Work left by an earlier scenario or test file failed while it ran. No manifest was placed. Find in Bun's output above what failed while "`<name>`" ran, and fix it. |
 | `bun-pending-file-changed` | the rows of this pending file do not match the SHA-256 its first line carries, so something changed it after the runner wrote it. No manifest was placed. Leave the pending file alone while the tests and the check run, and run them again. |
 | `bun-check-argument` | gnt-bun-test was given `<argument>`, `<why>`. No test ran. `<the fix for that argument>` (also for a set `BUN_OPTIONS`: unset it; and for `concurrentTestGlob` in `bunfig.toml`: remove it) |
@@ -325,6 +325,37 @@ on one, `passed` on the other).
   Adopting need tags on scenarios already reviewed is such a change: sanction
   it in gherkin-trace as you sanction any reviewed change.
 
+### Bun 1.5.0
+
+The runner is checked on Bun 1.5.0. What a user of the runner on Bun sees change
+with it:
+
+- A timer made through an ES-module import of `node:timers` or
+  `node:timers/promises` counts (`pending-timer`), and an exit through
+  `import { exit } from 'node:process'` is seen as `process.exit` is
+  (`early-exit`): inside a step, and between scenarios through the check. Before
+  1.5.0 the timers do not count, and the exit is seen only inside a step, and
+  not there through the check with a manifest asked for. Between scenarios
+  plain `bun test` still ends with 0 and no line (`exit-before-end`).
+- A timer left pending under Bun's fake timers no longer counts, as on Node and
+  Deno. Nor does the time limit of a child process that still runs
+  (`time-limits-kept`).
+- Through the check, an error at load or an unhandled rejection between tests is
+  red beside a scenario that failed as recorded, and the manifest is not placed.
+  Before 1.5.0 the run was red and the manifest was placed. A test file that
+  does not parse is still such a case (`bun-between-tests`).
+- A run whose test files register no test stays red through the check, though
+  Bun now writes a report for it.
+
+On every Bun, a timer left pending is red under `--parallel` too, in a call
+that asks for a manifest and in one that does not: Bun does not read the exit
+code of a worker. The runner's end hook now fails, so Bun counts one error more
+beside the `pending-timer` line, and a later end hook or an exit listener that
+sets the code to 0 no longer hides that timer by itself (a listener does where
+Bun runs the listeners for another reason: `bun-refusal-exit-listener`).
+Where the README says "before 1.5.0", no test on CI holds it: CI runs the latest
+Bun.
+
 ### The differences between runtimes
 
 The README section [What still differs between runtimes](../README.md#what-still-differs-between-runtimes)
@@ -353,7 +384,9 @@ words in `REFUSAL_NAMES` of `index.js` are the ones printed.
 - `early-exit` (D187): the part for a failed check of the runner's own is new, and
   "or let the step fail" stands only where a scenario was running.
 - `bun-report-missing`: two likely causes are named where the report's folder
-  exists.
+  exists; from Bun 1.5.0 the line for a run that registers no test is its own.
+- `bun-exit-disagrees`: from Bun 1.5.0 a failure between tests is said to be one,
+  with the test file Bun's report puts it in.
 - The notice of a withheld manifest and the tag-line refusal have no name.
 - The reserved names whose words were settled in the build:
   `bun-exit-disagrees`, `bun-report-disagrees`, `bun-pending-file-changed`,

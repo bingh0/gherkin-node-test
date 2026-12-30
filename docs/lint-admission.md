@@ -1117,8 +1117,10 @@ clean run that the user's own end hook ends with success is red, even where no m
 for"). Greens turned red: such a clean run; an end hook of an earlier test file that hid the later
 ones; an exit through a saved reference. One exception (unit 37): Bun told `--pass-with-no-tests` that
 finds no test file at all, with no `preload` in the project's configuration, ends 0. Where the report's
-folder exists the message also says "Bun writes no report where no test file registers a test, or where
-the process ends before Bun has written it." (the words are open until the final release).*
+folder exists the message also says "Bun writes no report where the process ends before Bun has written it,
+nor, before Bun 1.5.0, where no test file registers a test." From Bun 1.5.0 (unit 40) a run whose test files
+register no test leaves a report with no test in it, and the message says that instead (the words are open
+until the final release).*
 
 1. **Unique remedy**: the message names the report path, and says either to create the folder or change the path, or to
    find in Bun's output why no report was written. Pinned by the row.

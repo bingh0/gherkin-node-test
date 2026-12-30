@@ -9,6 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
 const { runCase, feature, RUNTIMES, ROOT } = require('../fixtures/needs/spawn');
+const { childBunIs } = require('../fixtures/child-env');
 
 const INDEX = JSON.stringify(`${ROOT}/index.js`);
 const EXPLAINED = 'These scenarios start a sandbox, and this host cannot make one.';
@@ -184,9 +185,10 @@ test('a need declared through a named helper is named at both lines (D119)', LIM
   const files = { 'needs.cjs': `'use strict';\nconst { need } = require(${INDEX});\nfunction declareIt(name) {\n  const d = need(name, 'one', () => true);\n  return d;\n}\ndeclareIt('sandbox');\nmodule.exports = [];\n` };
   for (const rt of RUNTIMES) {
     const r = runCase(rt, { features: TAGGED, files, body: `require('./needs.cjs');\n${CALL('{}')}` });
-    // Bun does not show the frame of a helper at all (measured, Bun 1.4.4, with or without a tail call): the
-    // place named is the line that called the helper, with no second line. The limit unit 1 declares.
-    const said = rt === 'Bun' ? 'needs.cjs:7: error[unexplained-need]: the need "sandbox" is explained in one word ("one")'
+    // Bun before 1.5.0 does not show the frame of a helper at all (measured, Bun 1.4.4, with or without a tail call): the
+    // place named is the line that called the helper, with no second line. The limit unit 1 declares. Bun 1.5.0 shows it
+    // (unit 40).
+    const said = rt === 'Bun' && !childBunIs(1, 5) ? 'needs.cjs:7: error[unexplained-need]: the need "sandbox" is explained in one word ("one")'
       : 'needs.cjs:4: error[unexplained-need]: the need "sandbox" (declared at needs.cjs:4, called from needs.cjs:7) is explained in one word ("one")';
     assert.ok(r.out.includes(said), `${rt}:\n${r.out}`);
   }

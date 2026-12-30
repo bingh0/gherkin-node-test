@@ -26,7 +26,8 @@ test('the name not-utf8 is in the table, built, and marked in the code as approv
   assert.ok(entry && entry.message, 'built');
   assert.strictEqual(entry.runner, 'both');
   assert.strictEqual(entry.reserved, false);
-  assert.match(fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8'), /`not-utf8` \(D149\) is a name added in the build, approved for both runners\n\s*\/\/ \(D191\)/);
+  // A checkout may have CRLF line ends (Windows).
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8').replace(/\r\n/g, '\n'), /`not-utf8` \(D149\) is a name added in the build, approved for both runners\n\s*\/\/ \(D191\)/);
 });
 
 test('every case file is refused by the scan, with the line and the byte of the first bad sequence, and by the strict decoder', () => {

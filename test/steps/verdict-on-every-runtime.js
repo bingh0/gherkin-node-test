@@ -57,8 +57,8 @@ const DIFFERENCES = [
   // Unit 38, fix round. Pinned: exit-listener-lost and dropped-promise (test/gaps-node.test.js), vitest-file-functions
   // (test/gaps-vitest.test.js), fake-timer (test/gaps-bun.test.js), bound-pending-timer (test/regressions-0.13.test.js). With no test yet: swallowed-failure, process-copy.
   'exit-listener-lost', 'dropped-promise', 'swallowed-failure', 'process-copy', 'vitest-file-functions', 'bound-pending-timer', 'fake-timer',
-  // Unit 39: where Bun still runs a test file's exit listeners. Both pinned in test/gaps-bun.test.js.
-  'bun-refusal-exit-listener', 'bun-timer-exit-listener',
+  // Unit 39: where Bun still runs a test file's exit listeners. Pinned in test/gaps-bun.test.js.
+  'bun-refusal-exit-listener',
 ];
 
 /** The README's section of differences, from its heading to the next heading. */

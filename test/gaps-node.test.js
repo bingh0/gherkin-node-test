@@ -51,7 +51,9 @@
 //  node:test run() with isolation none: an exit with 0 before every scenario has run is not judged, because nothing shows whether name patterns selected a part (the README's line `run-isolation-none`; D175, unit 33)
 //  unit 37 (E1): a call of which every scenario is skipped prints its line and ends 0 beside a failing `todo` test, in a `describe` and at the file's root
 //  unit 37 (E1): a stub that runs some scenarios of a call inside its `describe` and the rest later is red (`untagged-skip`)
-//  unit 37 (E1): where the skip hook throws under `node --test`, an end hook the test file registered after the call does not run
+//  unit 37 (E1): where the skip hook throws under `node --test`, an end hook the test file registered after the call does not run (in a `describe` on Node 22 the hook throws nothing and the later hook runs; unit 41)
+//  unit 41: on Node 22 a call inside a `describe` ends 0 with its line beside a failing `todo` test (`failing-todo`), and where a later end hook of the block or an end hook of another `describe` throws (`end-hook-after-skip`) : test/regressions-0.13.test.js : declared limit on Node 22 under node --test ...
+//  unit 41: a name filter in a configuration file's nodeOptions is not read on Node 22.17, and on Node 24 and later with isolation none and under `node <file>` (`run-isolation-none`) : test/exit-before-end.test.js : declared limit: a name filter written in a configuration file ...
 //
 // Closed in unit 33 (D175): an explicit exit in a user end hook no longer hides a test-file skip on Node: the run is red
 // by early-exit (test/untagged-skip.test.js : D175 on Node: an explicit exit in a user end hook after a test-file skip is red by early-exit ...). The README's line `user-exit` now names Deno and Bun without the check.
@@ -61,6 +63,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { runCase } = require('../fixtures/needs/spawn');
 const { closed } = require('./gaps/closed');
+const { isolationNoneFlag, childNode } = require('../fixtures/child-env');
 const u = require('./gaps/unit37');
 
 const R = path.join(__dirname, '..');
@@ -69,13 +72,12 @@ const FEATURE = 'Feature: Sandboxed\n  Scenario: a sandboxed run is confined\n  
 const entry = (manifest) => `const path = require('node:path');\nconst gnt = require(${JSON.stringify(path.join(R, 'index.js'))});\n`
   + `gnt.runFeatures(path.join(__dirname, 'features'), { sandbox: (reg) => { reg.define(/^a thing$/, () => {}); } }, { manifest: ${JSON.stringify(manifest)} });\n`;
 
-/** The spelling of the flag the Node on the PATH accepts (22.17, the floor, may know only the experimental one; first review, F9), or null. */
-const ISOLATION_NONE = ['--test-isolation=none', '--experimental-test-isolation=none']
-  .find((f) => spawnSync('node', [f, '-e', '0'], { encoding: 'utf8' }).status === 0) ?? null;
+/** The spelling of the flag the Node on the PATH takes (22.17, the floor, has only the experimental one). */
+const ISOLATION_NONE = isolationNoneFlag();
 
-test('Node gap "manifest path spellings under isolation none": two test files in one process claiming one path spelled two ways are both run; the same spelling twice is refused (the control)', { timeout: 120000, skip: ISOLATION_NONE ? false : 'this Node has no way to run with isolation none (before 22.8)' }, () => {
+test('Node gap "manifest path spellings under isolation none": two test files in one process claiming one path spelled two ways are both run; the same spelling twice is refused (the control)', { timeout: 120000 }, () => {
   const run = (/** @type {string} */ a, /** @type {string} */ b) => runCase('Node', {
-    features: { 'sandbox.feature': FEATURE }, body: '', entries: { a: entry(a), b: entry(b) }, args: [/** @type {string} */ (ISOLATION_NONE)], read: ['m.ndjson'],
+    features: { 'sandbox.feature': FEATURE }, body: '', entries: { a: entry(a), b: entry(b) }, args: [ISOLATION_NONE], read: ['m.ndjson'],
   });
   const same = run('m.ndjson', 'm.ndjson');
   assert.notStrictEqual(same.status, 0, `the control: one spelling twice is refused:\n${same.out}`);
@@ -242,8 +244,9 @@ test('Node gap "runFeatureFile under a mistyped name filter": nothing runs, 0, n
 });
 
 // L23, the wide form (second closing step): where the skip hook throws, Node runs no later end hook of that block or
-// file. A form that let them run was built and taken back: it turned red runs green.
-test('Node gap "the skip hook throws": an end hook the test file registered after the runFeatures call does not run, at the file\'s root and inside a describe', LIMIT, () => {
+// file. A form that let them run was built and taken back: it turned red runs green. Unit 41: in a `describe` on Node 22
+// the hook throws nothing (a throw there ends 0), so there the later hook runs and the run is red all the same.
+test('Node gap "the skip hook throws": an end hook the test file registered after the runFeatures call does not run, at the file\'s root and, from Node 24 on, inside a describe (on Node 22 it runs there, and the run is red)', LIMIT, () => {
   const head = `const nt = require('node:test');\nconst fs = require('node:fs');\nconst w = Object.assign((n, f) => (n.endsWith(':: two') ? nt.test.skip(n, f) : nt.test(n, f)), { skip: nt.test.skip, todo: nt.test.todo });\n`
     + `const bound = require(${JSON.stringify(path.join(R, 'index.js'))}).bindRunner(w);\n`;
   const twoSteps = "bound.runFeatures(require('node:path').join(__dirname, 'features'), { a: (r) => { r.define(/^a$/, () => {}); r.define(/^b$/, () => {}); } }, {});";
@@ -252,6 +255,7 @@ test('Node gap "the skip hook throws": an end hook the test file registered afte
     const r = u.on('Node', head + body, { read: ['before-the-call', 'cleaned'] });
     const read = /** @type {any} */ (r).read;
     assert.ok(r.status !== 0 && r.out.includes('error[untagged-skip]') && read['before-the-call'] === '', `the control, ${what}:\n${r.out}`);
-    assert.strictEqual(read.cleaned, null, gone('the skip hook throws', `an end hook registered after the call does not run where the skip hook throws (${what})`, r));
+    if (what === 'inside a describe' && childNode()[0] < 24) assert.strictEqual(read.cleaned, '', `Node 22 runs the later hook of the block:\n${r.out}`);
+    else assert.strictEqual(read.cleaned, null, gone('the skip hook throws', `an end hook registered after the call does not run where the skip hook throws (${what})`, r));
   }
 });

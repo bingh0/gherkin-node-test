@@ -628,8 +628,8 @@ manifest:
 - **Does not count**: a timer set while no scenario runs, a timer that fired
   or was cleared, a timer the host's own end hook clears (registered after the
   call; not on Bun), `setImmediate`, and the time limits the runtime keeps for
-  you (`AbortSignal.timeout`, a socket's, a child process's). Code that fails
-  on such a time limit after the test file ended is not seen.
+  you (`AbortSignal.timeout`, a socket's, a child process's; on Bun before
+  1.5.0 a child process's counts). Code that fails on such a time limit after the test file ended is not seen.
 - **Patterns it meets, and what to expect.** A bounded wait raced against
   other work (`Promise.race([work, timeout(5000)])`) leaves its timer pending
   when the work wins: clear it when the race settles. Node's own `fetch()` leaves
@@ -735,8 +735,8 @@ runtime is listed under [what still differs](#what-still-differs-between-runtime
 compatibility shim (which Bun's own docs mark partial, and which deliberately
 drops the `only:` option). Same feature files, same guards, same ratchet —
 `bun test` instead of `node --test` (and, with a manifest, `gnt-bun-test`,
-below). Verified against Bun 1.4.5; the CI bun
-lane runs this repo's entire suite, subprocess proofs included, to keep this
+below). Verified against Bun 1.5.0; the CI bun
+lane, on the latest Bun, runs this repo's entire suite, subprocess proofs included, to keep this
 section true.
 
 ### Bun: `gnt-bun-test` and the check after the tests
@@ -772,7 +772,17 @@ through the package's command:
 - An end hook that ends the process (even with 0) after the tests stops Bun
   before its report, so the check refuses, with a manifest asked for or not.
 - With `--pass-with-no-tests`, no test file at all and no `preload` in
-  `bunfig.toml`, the check ends with 0, as Bun does.
+  `bunfig.toml`, the check ends with 0, as Bun does. A run whose test files
+  register no test is red, with that flag and without: by
+  `bun-report-missing`, or, where one of them fails to load, by Bun's own exit
+  code, and by `bun-report-missing` where an exit listener set that code to 0;
+  for an exit listener that hides a missing folder there, see
+  `bun-refusal-exit-listener`
+  [below](#what-still-differs-between-runtimes).
+- The check takes the arguments of `bun test` that leave its judgement whole,
+  `--parallel` and `--isolate` among them, and refuses any other
+  (`bun-check-argument`), such as `--rerun-each`, `--concurrent`, `--bail`, and
+  of Bun 1.5.0 `--isolate=modules`, `--files-from` and `--check`.
 - The check refuses a set `BUN_OPTIONS` (unset it; give the check its
   arguments) and `concurrentTestGlob` in `bunfig.toml` (remove it).
 - The check's own refusals: `bun-report-unchanged`, `bun-report-missing`,
@@ -945,6 +955,11 @@ The manifest, the verdict and late work:
   test yet)*.
   For a call of the package's own `runFeatures`, `early-exit` and a pending
   timer are red, and so is a skip where another scenario of the call ran.
+  On Node 22 one more, for a call made inside a `describe`: a test-file skip, a
+  pending timer, a name filter that left no scenario to run, and a call of
+  which every scenario is unmet (`all-unmet`) print their line there and end
+  with 0 beside a failing `todo` test, under `node --test`. Node 24 is red for
+  each.
 - `earlier-exit-listener` (Node, Bun): an exit listener registered before the
   runner that only sets `process.exitCode = 0` hides a failed check of the
   runner's own under `node <file>` and isolation none. It hides also a failing
@@ -967,28 +982,29 @@ The manifest, the verdict and late work:
   listeners of every test file run. One that sets `process.exitCode = 0` then
   hides every red of that run, in any of its test files: the refusal or the
   missing folder, a failed scenario, a failed check, a test-file skip, a
-  failing test of your own. One registered after the runner hides them all; for
-  one registered before it, see `earlier-exit-listener` (a refusal that nobody
-  caught stays red). Through the Bun check with a manifest asked for the run
-  stays red, but for one case *(no test yet)*: a test file whose load ends in
-  an error, where Bun runs the listeners (a refusal or a missing folder in
-  that same file, caught before the error or the error itself; a pending
-  timer in any file; `node:test` used by any file), beside another file that
-  asks for the manifest and a listener registered after the runner; the run
-  ends with 0 and the manifest is placed. The listeners run also where a test
+  pending timer, a failing test of your own. One registered after the runner
+  hides them all; for one registered before it, see `earlier-exit-listener` (a
+  refusal that nobody caught stays red). Through the Bun check with a manifest asked for the run
+  stays red, but for two cases. First, the only call that asks for a manifest
+  is itself refused, or its feature folder cannot be found: nothing is left
+  that asks for the manifest, so the run ends with 0, no manifest is placed
+  and an older one stays (where no test file registers a test, a refusal is
+  red still, `bun-report-missing`). Second, a test file whose load ends in an
+  error, where Bun runs the listeners (a refusal or a missing folder in that
+  same file, caught before the error or the error itself; `node:test` used by
+  any file), beside another file that asks for the manifest and a listener
+  registered after the runner; the run ends with 0 and the manifest is placed.
+  From Bun 1.5.0 the second case is so only of a test file that does not
+  parse, or that imports one *(no test yet)*; any other error at load is red, and the manifest is not placed *(before 1.5.0: no test on CI, which
+  runs the latest Bun)*. The listeners run also where a test
   file of the run uses `node:test` itself, as in 0.12.1, or where
   `BUN_TEST_DRAIN_EVENT_LOOP=1` is set. This rests on behaviour Bun does not
   document.
-- `bun-timer-exit-listener` (Bun): with a pending timer (`pending-timer`) the
-  runner makes Bun run the exit listeners too, and one registered after the
-  runner that sets the code to 0 hides that run, a failing test of your own in
-  it included (through the Bun check, only where no manifest is asked for,
-  but for the one case of `bun-refusal-exit-listener`: a test file whose load
-  ends in an error). Under `bun test --bail` beside a failing test of your
-  own, the `pending-timer` line is not printed; the run is red by that test.
 - `later-exit-listener` (Node, Bun): *(no test yet)* one registered after the
   runner that sets the code back to 0, or exits with 0, hides a failed
-  scenario, a failed check of the runner's own or a test-file skip under
+  scenario, a failed check of the runner's own, a test-file skip, a pending
+  timer, a name filter that left no scenario to run or a run in which this
+  host could run no scenario (`all-unmet`) under
   `node <file>` and isolation none (for a failed scenario the manifest is
   placed with its row `failed`). On Bun it hides a failed scenario or a failed
   check only where `bun test` runs the exit listeners
@@ -1013,7 +1029,15 @@ The manifest, the verdict and late work:
   yet)*
 - `end-hook-after-skip` (Node, Deno): *(the Deno half: no test yet)* under
   `node --test` and `deno test`, in a run red by `untagged-skip`, an end hook
-  you registered after the call does not run.
+  you registered after the call does not run. On Node 22 it does run where the
+  call is inside a `describe`: a hook of a `describe` that throws ends with 0
+  there, so the runner sets the exit code and throws nothing. The run stays
+  red where that hook ends the process with 0, sets the code to 0, or adds or
+  removes exit listeners. It ends with 0, the line printed, where that hook
+  throws, or where an end hook of another `describe` of the file throws: Node
+  22 then loses the exit code. So it is there with a pending timer, a name
+  filter that left no scenario to run and `all-unmet` too. Node 24 is red for
+  each.
 - `caught-parse-error` (every runtime; through the Bun check and on vitest,
   where the file has another test): an error with no name at load, which your
   test file catches, ends green with no line: a feature file that does not
@@ -1049,9 +1073,9 @@ The manifest, the verdict and late work:
   the row `failed`.
 - `process-copy` (Node, Deno, plain Bun): *(no test yet)* a step that leaves
   `globalThis.process` replaced by a copy (`{ ...process }`) loses the exit code
-  of the runner: an exit with 0 in a later step, or under `node <file>`,
-  isolation none and plain Bun a pending timer, ends 0 with a line that says the
-  run is red.
+  of the runner: an exit with 0 in a later step, or under `node <file>` and
+  isolation none a pending timer or a test-file skip, ends 0 with a line that
+  says the run is red. On plain Bun a pending timer stays red there.
 - `vitest-file-functions` (vitest with the reporter): a step that replaces the
   file functions (`fs.writeFileSync` and the like) and leaves them replaced is
   green with no line, and the older manifest stays. Node, Deno and Bun through
@@ -1076,10 +1100,11 @@ The manifest, the verdict and late work:
 
 Pending timers:
 
-- `esm-timers` (Deno, Bun): a timer made through a static ES-module import of
-  `node:timers` is not seen on Deno or Bun, nor one from `node:timers/promises`
-  on Bun; on Deno a static `node:timers/promises` is counted when the runner
-  loaded first.
+- `esm-timers` (Deno; Bun before 1.5.0): a timer made through a static
+  ES-module import of `node:timers` is not seen; on Deno a static
+  `node:timers/promises` is counted when the runner loaded first. On Bun before
+  1.5.0 neither import is seen, but for the default import of `node:timers`
+  *(no test on CI, which runs the latest Bun)*; from 1.5.0 both are.
 - `timer-copy` (every runtime): a timer made through a copy of a timer
   function taken before the runner loaded is not seen.
 - `scheduler-wait` (every runtime): *(no test yet)* a wait through
@@ -1090,19 +1115,26 @@ Pending timers:
   (`pending-timer`), and so is Bun through the check where a manifest is
   asked for; with none, Bun does not judge a bound call's timer. Node is red
   for a timer marked `unref()`.
-- `fake-timer` (Node, Deno, vitest): *(the vitest half: no test yet)* a timer set
-  under the runtime's own fake timers and left pending is not counted. On Bun it
-  is red (`pending-timer`) while the fake timers are still on.
+- `fake-timer` (Node, Deno, Bun, vitest): *(the vitest half: no test yet)* a timer set
+  under the runtime's own fake timers and left pending is not counted, nor on
+  Bun from 1.5.0; there a timer made through `node:timers` is a real one, and
+  counts. On Bun before 1.5.0 it is red (`pending-timer`) while the fake timers
+  are still on *(no test on CI, which runs the latest Bun)*.
 - `timer-in-timer` (every runtime): a timer set by a timer's callback after
   every scenario's life is not counted.
 - `fetch-timer` (Node, vitest): the global `fetch` leaves a timer of its own
   that counts.
 - `time-limits-kept` (every runtime): the time limits the runtime keeps for
   you (an abort signal's, a socket's, a child process's) do not count; a
-  failure of the code attached to them after the file ended is not seen.
+  failure of the code attached to them after the file ended is not seen. On
+  Bun before 1.5.0 a child process's does count, and is red (`pending-timer`)
+  while the child runs *(no test on CI, which runs the latest Bun)*.
 - `end-hook-order` (Bun, vitest): *(the vitest half: no test yet)* on Bun a host end hook registered after the call
   clears a timer too late to count; on vitest one registered before the call
-  clears it after the judgement.
+  clears it after the judgement. Under `bun test --bail`, with no manifest
+  asked for, a failing scenario of the call, or a failing test of your own
+  later in the same test file, ends the run before the timers are judged: red
+  by that failure, with no `pending-timer` line *(no test yet)*.
 - `describe-judged` (vitest): *(no test yet)* a call inside a `describe` is judged at the end
   of that `describe`.
 
@@ -1119,7 +1151,12 @@ A scenario the test file skips:
   exit before every scenario has run is therefore not judged under `run()` with
   `isolation: 'none'`, with name patterns or without: green, no line. Both
   hold too for `node --test` with isolation none and a Node configuration file. A
-  failed scenario or a failed check before the exit is judged.
+  failed scenario or a failed check before the exit is judged. On Node 22.17
+  `run()` with isolation none does not apply `testNamePatterns`, and a
+  configuration file takes a name filter under `nodeOptions` only. The runner
+  does not read that one: in a run that asks for a manifest, the scenarios it
+  left out are named as skipped by the test file (red). On Node 24 and 26 the
+  same is so with isolation none and under `node <file>`.
 - `deno-filter` (Deno): the name filter cannot be read, so a test file that
   skips every title of a call with a manifest is green with no manifest.
 - `filter-unreadable` (Deno, Bun without the check): a name filter that keeps
@@ -1189,8 +1226,10 @@ A scenario the test file skips:
 - `saved-exit` (Node, Bun): an exit through a reference to `process.exit` that
   your code took before the `runFeatures` call is not seen as an exit call,
   nor is one that a function your code put in its place before the call makes
-  later; on Bun, neither is one through `import { exit } from 'node:process'`
-  (on Node it is). A run cut short that way between scenarios has no
+  later; on Bun before 1.5.0, neither is one through
+  `import { exit } from 'node:process'` *(no test on CI, which runs the latest
+  Bun)*; on Node and from Bun 1.5.0 it is seen. A run cut short
+  between scenarios by an exit that is not seen has no
   `early-exit` line (inside a step it has one, except on Bun through the check
   where a manifest was asked for): where a manifest was asked for it is red by
   other lines (`untagged-skip` on Node, the check's own on Bun), and with none
@@ -1230,8 +1269,12 @@ The Bun check:
 
 - `check-sigkill` (Bun): a check killed with SIGKILL leaves its run folder; the
   run goes on.
-- `bun-between-tests` (Bun): a failure between tests in a test file that claims nothing,
-  beside a scenario that failed as recorded, is hidden.
+- `bun-between-tests` (Bun): a test file that claims nothing and does not
+  parse, or imports a file that does not, beside a scenario that failed as
+  recorded: Bun prints the error and its report does
+  not show it, so the manifest is placed on that red run. Before Bun 1.5.0 that
+  is so of every failure between tests, such as an error at load or an
+  unhandled rejection *(no test on CI, which runs the latest Bun)*.
 - `bun-message` (Bun): a failure whose message Bun rewrites cannot be told
   from the scenario's own.
 - `bun-foreign-run` (Bun): two checks at once in one project may refuse one
@@ -1953,11 +1996,11 @@ words and have no name.
 | `foreign-pending-file` | a file under the pending file's name without the runner's mark | move or remove it |
 | `no-bun-check` | a full run with a manifest on Bun with no check running | run the tests through `gnt-bun-test` |
 | `bun-report-unchanged` | Bun's report has the hash it had before the run | make the report path one Bun can write |
-| `bun-report-missing` | the run wrote no report, with a manifest asked for or not: its folder does not exist, no test file registers a test, or the process ended before Bun wrote it | create the report's folder or change the path; else find in Bun's output why |
+| `bun-report-missing` | the run wrote no report, with a manifest asked for or not: its folder does not exist, no test file registers a test (from Bun 1.5.0 the report is there and lists none), or the process ended before Bun wrote it | create the report's folder or change the path; register a test; else find in Bun's output why |
 | `bun-report-scenarios-differ` | the report cannot be read as Bun's JUnit report | one run at a time on a report |
 | `bun-foreign-run` | the pending file carries another run's id | run the tests again, one run at a time |
 | `bun-start-failed` | the check could not start (its configuration, its temporary folder) | the fix the message names |
-| `bun-exit-disagrees` | Bun's exit shows a failure the pending files do not explain | fix that failure, or move its test out of this run |
+| `bun-exit-disagrees` | Bun's exit, or a failure in its report, a test's or one between tests, that the pending files do not explain | fix that failure, or move its test out of this run |
 | `bun-report-disagrees` | Bun's report and the runner's record disagree about a scenario's failure | find what failed while that scenario ran |
 | `bun-pending-file-changed` | the pending file's rows do not match its hash | leave the pending file alone while the tests run |
 | `bun-check-argument` | an argument, `BUN_OPTIONS` or a `bunfig.toml` setting the check does not accept | the fix the message names for it |

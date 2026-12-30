@@ -106,6 +106,49 @@ const { test } = runnerModule;
 const endHook = isBun ? runnerModule.afterAll : isDeno ? null : runnerModule.after;
 
 /**
+ * Unit 41 (measured, Node 22.17.1 and 24): on Node 22 a `describe` whose end hook throws is marked failed, no test is
+ * counted as failed, and `node --test` ends with 0, also where `process.exitCode` is 1. Where the hook does not throw,
+ * that code reaches the end. Node 23 is not measured and is taken as 22.
+ */
+const describeThrowIsLost = !isBun && !isDeno && Number(process.versions.node.split('.')[0]) < 24;
+
+/**
+ * Whether this process is one `node --test` started for a test file: there alone that throw loses the red. Read on
+ * Node 22 only: on Deno the read of a variable asks for a permission, and without it the package would fail to load.
+ */
+const underNodeTest = describeThrowIsLost && !!process.env.NODE_TEST_CONTEXT;
+
+/** An end hook of a `describe` turned the run red on Node 22 (redFromHook): the red is held to the exit. */
+let describeHookRed = false;
+/** That hook printed its line and threw nothing, so a later hook can still end the process (announceEarlyExit). */
+let describeHookSpoke = false;
+/** The exit listener that holds that red; a failure code the process ends with is kept. */
+const redAtExit = () => { if (Number(ownProcess.exitCode ?? 0) === 0) ownProcess.exitCode = 1; };
+
+/**
+ * Turn the run red from an end hook of Node's runner: the exit code and a throw (unit 37, E1: beside a failing `todo`
+ * test the code alone is lost). In the hook of a `describe` on Node 22, under `node --test`, the throw would lose the
+ * red (above), so nothing is thrown there. `node <file>` and isolation none lose nothing by the throw, and it keeps the
+ * later hooks of the block, which could undo the code, from running. In all three the code is set again at the exit: by
+ * one listener that runs last (redAtExit), and in the wrapper of `process.exit` where an exit listener calls it. What is still lost under `node --test` is DECLARED in the README (`end-hook-after-skip`,
+ * `failing-todo`).
+ * @param {any} context the hook's own argument: a `describe`'s has no `after`
+ * @param {string} message
+ */
+function redFromHook(context, message) {
+  process.exitCode = 1;
+  if (describeThrowIsLost && typeof context?.after !== 'function') {
+    // Added as the process is about to end, so that it runs last: a later end hook may add an exit listener that sets the
+    // code to 0, or remove them all. On ownProcess: a step may have left `process` replaced by a copy (E5). At an exit
+    // call the wrapper of process.exit adds it (installExitJudge).
+    if (!describeHookRed) ownProcess.once('beforeExit', () => { ownProcess.on('exit', redAtExit); });
+    describeHookRed = true;
+    if (underNodeTest) { describeHookSpoke = true; return; }
+  }
+  throw new Error(message);
+}
+
+/**
  * Register one test on the active runner. node:test takes skip/todo as
  * options; bun:test takes them as methods. At most one of the two is ever
  * set (the parser rejects combined semantic tags), so the method chain cannot
@@ -921,12 +964,19 @@ const REFUSAL_NAMES = Object.freeze({
     runner: /** @type {const} */ ('gnt'),
     reserved: false,
     subject: null,
-    /** @param {{ report: string, config: string | null, folder: string | null }} d `folder`: the report's folder, when it does not exist */
-    message: ({ report, config, folder }) => `this run wrote no report at ${report}, `
+    /**
+     * @param {{ report: string, config: string | null, folder: string | null, empty?: 'nothing' | 'between' }} d `folder`: the report's folder, when it does
+     *   not exist. `empty` (unit 40): the report is there and lists no test, as Bun 1.5.0 writes it where an older Bun writes none;
+     *   `between`: it lists a failure between tests (an error at load), and no test
+     */
+    message: ({ report, config, folder, empty }) => (empty === 'between' ? 'the report of this run lists no test, only a failure between tests: '
+      + 'an error thrown while a test file loaded, or work that failed while no test ran. No manifest was placed. Find that error in Bun\'s output above and fix it.'
+      : empty ? 'the report of this run lists no test: no test file of the run registered one. '
+      + 'No manifest was placed. Register a test in a test file, or give the file that holds the tests a name that `bun test` finds.' : `this run wrote no report at ${report}, `
       + `${config === null ? 'the path the check gave Bun' : `the path ${config} names`}`
       + `${folder === null ? '' : `; the folder ${folder} does not exist`}. No manifest was placed. `
       // Unit 37: the two likeliest causes that Bun's output does not name. Proposed words; the owner settles them at the final release.
-      + `${folder === null ? 'Bun writes no report where no test file registers a test, or where the process ends before Bun has written it. Find in Bun\'s output above why Bun wrote no report' : 'Create the folder or change the path'}.`,
+      + `${folder === null ? 'Bun writes no report where the process ends before Bun has written it, nor, before Bun 1.5.0, where no test file registers a test. Find in Bun\'s output above why Bun wrote no report' : 'Create the folder or change the path'}.`),
   }),
   // DECIDED IN THE BUILD (unit 11): a report the check cannot read as Bun's
   // JUnit report (cut short, or not Bun's) is this name's third case, with
@@ -974,8 +1024,16 @@ const REFUSAL_NAMES = Object.freeze({
     runner: /** @type {const} */ ('gnt'),
     reserved: true,
     subject: null,
-    /** @param {{ code: number, failure?: { name: string, testFile: string } }} d */
-    message: ({ code, failure }) => (failure === undefined
+    /**
+     * @param {{ code: number, failure?: { name: string, testFile: string, between?: boolean } }} d `between` (unit 40): no test of the
+     *   file, but what Bun 1.5.0 and later list as "(unhandled error)": a failure that came while no test ran
+     */
+    message: ({ code, failure }) => (failure?.between
+      ? `Bun ended with code ${code}, and its report shows a failure between tests in ${failure.testFile}: `
+        + 'an error thrown while the file loaded, or work that failed while no test ran. '
+        + 'Work left by one test file can fail during another, so no manifest of this run is placed. '
+        + 'Find that error in Bun\'s output above and fix it.'
+      : failure === undefined
       ? `Bun ended with code ${code}, and its report shows no failing test that the pending files of this run explain: `
         + 'a failure came between tests, as an error thrown while a test file loaded or after its last test. '
         + 'Work left by one test file can fail during another, so no manifest of this run is placed. '
@@ -1236,15 +1294,6 @@ function bunEndHook(fn) {
   else /** @type {any} */ (runnerModule).afterAll((/** @type {(e?: unknown) => void} */ done) => {
     try { fn(); done(); } catch (e) { done(e); }
   });
-}
-
-/**
- * Bun, unit 39: a pending timer turns the run red by `process.exitCode` alone, which a later end hook of the test
- * file can set back to 0; the exit judge sets it again. So in that shape Bun is made to run the exit listeners, the
- * user's too (as before unit 39; DECLARED, `bun-timer-exit-listener`).
- */
-function keepExitListeners() {
-  try { require('node:test').after(() => {}); } catch { /* not inside `bun test`: the listeners run there anyway */ }
 }
 
 /**
@@ -1800,8 +1849,10 @@ function announceEarlyExit(said = false, explicit = explicitExit) {
   const running = calls.find((s) => s.running !== null)?.running ?? null;
   const failed = calls.find((s) => s.failed !== null)?.failed ?? null;
   const check = calls.find((s) => s.failedCheck !== null)?.failedCheck ?? looseCheckFailed
-    ?? (allUnmetFailed ? ALL_UNMET_CHECK : null);
-  const whole = !runIsSelected() && filterIsReadable();
+    ?? (allUnmetFailed && !describeHookSpoke ? ALL_UNMET_CHECK : null);
+  // Unit 41: after the line of a `describe`'s hook that threw nothing (Node 22, one test file in the process), what did not
+  // run is not said a second time (D61). A scenario that was running or had failed is, as before.
+  const whole = !describeHookSpoke && !runIsSelected() && filterIsReadable();
   const cut = whole ? calls.filter((s) => s.shown) : [];
   const when = running !== null ? 'running' : failed !== null ? 'failed' : check !== null ? 'failed-check'
     : cut.some((s) => s.unrun) ? 'unrun' : cut.some((s) => s.unchecked) || (whole && looseChecksPending > 0) ? 'unchecked' : null;
@@ -1856,6 +1907,12 @@ function installExitJudge() {
       byEarlierListener = true;
       try { exitJudge?.(Number(process.exitCode ?? 0)); } finally { byEarlierListener = false; }
       args = [process.exitCode];
+    }
+    // Unit 41: a `describe`'s hook on Node 22 turned the run red (redFromHook). Called by an exit listener, this call
+    // ends the process with no other listener; called before the exit, the listener that sets the code is added last.
+    if (describeHookRed) {
+      if (!exiting && !(/** @type {any} */ (ownProcess)._exiting)) ownProcess.on('exit', redAtExit);
+      else if (Number(args[0] ?? process.exitCode ?? 0) === 0) args = [1];
     }
     const before = explicitExit;
     if (!/node:internal\/test_runner\//.test(caller)) explicitExit = true;
@@ -5649,11 +5706,10 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
         if (recorded.length === 0 && inflight.size === 0) return;
         if (!printFileSkips(judge())) return;
         fileSkipJudges.delete(judge);
-        process.exitCode = 1;
         // Node runs no later end hook of the block or file after one that throws, so an end hook the test file
         // registered after the call does not run (DECLARED LIMIT, L23). Registering the throw from here, to let them
-        // run, was built and taken back: it turned red runs green.
-        throw new Error('a scenario the test file skipped has no outcome: the run is red (see the gherkin-node-test lines above)');
+        // run, was built and taken back: it turned red runs green. (Not so in a `describe` on Node 22: redFromHook.)
+        redFromHook(t, 'a scenario the test file skipped has no outcome: the run is red (see the gherkin-node-test lines above)');
       });
     }
   }
@@ -5701,7 +5757,10 @@ function createManifestWriter(manifestPath, sink, onPoison, onProgress, endOfFil
     // Unit 10, Bun: the pending timers are judged before Bun's placing, which
     // comes inside the last scenario's test (unit 11 keeps it there); the
     // host's end-of-file hooks run after it (a declared limit, see judgeTimers).
-    if (isBun && !sink && judgeTimers()) { process.exitCode = 1; keepExitListeners(); }
+    // Unit 40, at the gate (the closing check's C1): the code is set here, for a runner bound in a plain Bun program, and
+    // the end hook of armTimerJudge fails too. The code alone was lost in a worker of `bun test --parallel` and set back
+    // by a later end hook or exit listener, which the runner itself made Bun run here (unit 39): plain Bun ended 0.
+    if (isBun && !sink && judgeTimers()) process.exitCode = 1;
     // Unit 10, vitest without the reporter: the placing is the end hook (D30),
     // which runs before the runner's judging hook; it judges first.
     if (endOfFile) judgeTimersOrThrow();
@@ -6227,9 +6286,11 @@ function armTimerJudge(vitestEnd) {
     // DECIDED IN THE BUILD (unit 10): Bun runs end hooks in the order they
     // were registered and gives no later one; an end hook registered after
     // runFeatures that clears a timer runs after this judgement.
-    /** @type {(fn: () => Promise<void>) => void} */ (endHook)(async () => {
-      await settleOneTurn();
-      if (judgeTimers()) { process.exitCode = 1; keepExitListeners(); }
+    // Unit 40: the hook fails, and sets no exit code. The code is lost in a worker of `bun test --parallel` (its
+    // coordinator reads the tests' results, not the code), and a later end hook or exit listener could set it back: the
+    // line said that the run is red and the run ended 0. Handed to `done`, as in bunEndHook: a hook that throws ends the later ones.
+    /** @type {(fn: (done: (e?: unknown) => void) => void) => void} */ (endHook)((done) => {
+      settleOneTurn().then(() => (judgeTimers() || timersPendingSeen ? new Error('the run is red (see the gherkin-node-test line above)') : undefined)).then(done, done);
     });
     return;
   }
@@ -6239,7 +6300,7 @@ function armTimerJudge(vitestEnd) {
     const judge = async () => {
       await settleOneTurn();
       // Unit 37 (E1): thrown too: beside a failing `todo` test Node's runner loses the exit code set at the exit.
-      if (judgeTimers()) { process.exitCode = 1; throw new Error('the run is red (see the gherkin-node-test line above)'); }
+      if (judgeTimers()) redFromHook(t, 'the run is red (see the gherkin-node-test line above)');
     };
     if (typeof t?.after === 'function') t.after(judge);
     else return judge();
@@ -6745,13 +6806,14 @@ function atEndOfFile(check) {
     });
     return;
   }
-  /** @type {(fn: () => void) => void} */ (endHook)(() => {
+  // A rest parameter: a hook of bun:test that declares one is waited on as a callback.
+  /** @type {(fn: (...given: any[]) => void) => void} */ (endHook)((...given) => {
     const line = check();
     if (!line) return;
     console.error(line);
-    // Unit 37 (E2): Node running the file in one process (`node <file>`, isolation none) ends 0 on a throw in an after hook.
-    process.exitCode = 1;
-    throw new Error('no scenario ran: the run is red (see the gherkin-node-test line above)');
+    // Unit 37 (E2): Node running the file in one process (`node <file>`, isolation none) ends 0 on a throw in an after
+    // hook, so the code is set too (redFromHook).
+    redFromHook(given[0], 'no scenario ran: the run is red (see the gherkin-node-test line above)');
   });
 }
 

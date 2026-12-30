@@ -17,7 +17,7 @@
 const assert = require('node:assert');
 const path = require('node:path');
 const { drive } = require('../../fixtures/bun-check/client.js');
-const { NODE_TEST } = require('../../fixtures/child-env');
+const { NODE_TEST, childBunIs } = require('../../fixtures/child-env');
 
 const MANIFEST = 'run-manifest.ndjson';
 const PENDING = `${MANIFEST}.pending`;
@@ -102,8 +102,8 @@ function projectFiles(b) {
 const NODE_ENTRY = "const path = require('node:path');\nconst gnt = require('$INDEX');\n"
   + `gnt.runFeatures(path.join(__dirname, 'features'), { counter: ${definer(FEATURES.passing)} }, { manifest: path.join(__dirname, ${JSON.stringify(MANIFEST)}) });\n`;
 
-// A plain test file whose top-level rejection takes it out of Bun's report
-// and ends Bun with 1 (r2): a failure between tests.
+// A plain test file whose top-level rejection ends Bun with 1 (r2): a failure between tests. Before Bun 1.5.0 it takes
+// the file out of Bun's report; from 1.5.0 the report shows the failure, and the line names the file (unit 40).
 const BETWEEN = { 'between.test.js': "const { test } = require('bun:test');\ntest('a plain test', () => {});\nPromise.reject(new Error('a failure between tests'));\n" };
 // A plain test that fails: a failure no pending file explains.
 const PLAIN_FAILS = { 'plain.test.js': "const { test } = require('bun:test');\ntest('a plain test', () => { throw new Error('a plain failure'); });\n" };
@@ -162,8 +162,8 @@ module.exports = (reg) => {
   // D83 rows: the run's rows all pass; what disagrees is staged.
   reg.define(/^the Bun process ended with a failure code$/, (w) => {
     w.bun.extra = { ...(w.bun.extra ?? {}), ...BETWEEN };
-    w.says = 'error[bun-exit-disagrees]: Bun ended with code 1, and its report shows no failing test that the pending files of this run explain: '
-      + 'a failure came between tests';
+    w.says = childBunIs(1, 5) ? 'error[bun-exit-disagrees]: Bun ended with code 1, and its report shows a failure between tests in between.test.js: '
+      : 'error[bun-exit-disagrees]: Bun ended with code 1, and its report shows no failing test that the pending files of this run explain: a failure came between tests';
   });
   reg.define(/^Bun's own report file shows a failure for the scenario "the counter is saved"$/, (w) => {
     w.bun.feature = 'leftover';

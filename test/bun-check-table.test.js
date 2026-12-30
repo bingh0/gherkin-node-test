@@ -21,6 +21,10 @@ const crypto = require('node:crypto');
 const { manifestFiles } = require('../index.js');
 const { drive } = require('../fixtures/bun-check/client.js');
 const check = require('../bun-check.js');
+const { childBunIs } = require('../fixtures/child-env');
+
+/** Unit 40: Bun 1.5.0 puts a failure between tests in its report, and runs the tests of the file it came in. */
+const BETWEEN_IN_REPORT = childBunIs(1, 5);
 
 const RUN = '0b9e5f5c-3c2a-4d7e-9a51-6f0f2b7c1d10';
 const OTHER_RUN = '7d4f0e11-8a6b-4c3d-b2e9-1f5a6c7d8e90';
@@ -54,7 +58,7 @@ const PROJECTS = {
   plainFail: { 'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, () => {});\ntest('a plain test', ${fails});`) },
   guardPass: { 'claimed.test.js': file(`test(${JSON.stringify(GUARD)}, () => {});\ntest(${JSON.stringify(SCENARIO)}, () => {});`) },
   guardFail: { 'claimed.test.js': file(`test(${JSON.stringify(GUARD)}, ${fails});\ntest(${JSON.stringify(SCENARIO)}, () => {});`) },
-  // r2: a rejection at the top level takes the whole file out of the report.
+  // r2: a rejection at the top level takes the whole file out of the report (before Bun 1.5.0).
   rejected: {
     'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, () => {});\nPromise.reject(new Error('at load'));`),
     // With no other test file, Bun writes no report at all (measured).
@@ -68,11 +72,37 @@ const PROJECTS = {
     'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, () => {});`),
     'other.test.js': file("test('a plain test', () => {});\nPromise.reject(new Error('between tests'));"),
   },
-  // A8's limit: a failure between tests beside a failing scenario.
+  // A failure between tests beside a failing scenario: in Bun's report since 1.5.0, hidden before it (A8).
   betweenAndFailing: {
     'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, ${fails});`),
     'other.test.js': file("test('a plain test', () => {});\nPromise.reject(new Error('between tests'));"),
   },
+  // A8's limit on every Bun: a test file that does not parse is in no failure of the report.
+  unparsedAndFailing: {
+    'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, ${fails});`),
+    'other.test.js': 'const = ;\n',
+  },
+  // Two failures between tests in one file, and a test of the user's that has Bun's name for one.
+  betweenTwice: {
+    'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, () => {});`),
+    'other.test.js': file("test('a plain test', () => {});\nPromise.reject(new Error('the first'));\nPromise.reject(new Error('the second'));"),
+  },
+  namedLikeBuns: {
+    'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, () => {});`),
+    'other.test.js': file(`test('(unhandled error)', ${fails});`),
+  },
+  // The first review's F4: a failing test before a failure between tests, in one file. The failure comes in an end hook:
+  // one at load is first in Bun's report.
+  failsThenBetween: {
+    'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, () => {});`),
+    'other.test.js': file(`test('a plain test', ${fails});\nafterAll(async () => { setTimeout(() => { throw new Error('between tests'); }, 0); await new Promise((r) => setTimeout(r, 100)); });`),
+  },
+  // A worker that dies (the action below adds --parallel=2): a test case of Bun's own, with no line and another name.
+  crashed: {
+    'claimed.test.js': file(`test(${JSON.stringify(SCENARIO)}, () => {});`),
+    'other.test.js': file("test('a plain test', () => { process.kill(process.pid, 'SIGKILL'); });"),
+  },
+  noTest: { 'claimed.test.js': '// no test\n' },
   entities: { 'claimed.test.js': file(`test(${JSON.stringify('counter :: quoted "<&\'> [1]')}, () => {});\n`
     + `test(${JSON.stringify('counter :: two\nlines [2]')}, () => {});`) },
   nested: { 'claimed.test.js': file(`describe('outer', () => { describe('inner', () => { test(${JSON.stringify(SCENARIO)}, () => {}); }); });`) },
@@ -102,7 +132,7 @@ test.before(() => {
   /** @type {Record<string, string>} */
   const files = {};
   for (const [name, p] of Object.entries(PROJECTS)) for (const [f, text] of Object.entries(p)) files[`${name}/${f}`] = text;
-  const run = drive({ files, actions: Object.keys(PROJECTS).map((name) => ({ do: 'report', args: [`./${name}/`] })) });
+  const run = drive({ files, actions: Object.keys(PROJECTS).map((name) => ({ do: 'report', args: [`./${name}/`, ...(name === 'crashed' ? ['--parallel=2'] : [])] })) });
   PROJECT = run.project;
   Object.keys(PROJECTS).forEach((name, i) => { REPORTS[name] = { report: run.results[i].report ?? null, status: run.results[i].status }; });
 }, { timeout: 120000 }); // one Bun run per project: a time limit of its own on Bun
@@ -337,31 +367,67 @@ test('a manifest and a test file that are themselves links are named as given, n
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
-test('a claimed test file absent from the report (a rejection at load, r2): the scenarios differ, and Bun\'s code is unexplained', () => {
+test('a rejection at load in a claimed test file: before Bun 1.5.0 the file is absent from the report (r2), so the scenarios differ and Bun\'s code is unexplained; from 1.5.0 its tests are there, and the failure is said to have come between tests', () => {
   assert.strictEqual(REPORTS.rejected.status, 1);
   // Bun writes the name with the system's separator (measured on CI, Windows: "rejected\\other.test.js").
-  assert.deepStrictEqual([...String(REPORTS.rejected.report).matchAll(/<testsuite name="([^"]+)"/g)].map((m) => m[1]), [path.join('rejected', 'other.test.js')], 'r2: the file is not in the report');
-  expect(input('rejected', [claim('rejected', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }),
-    ['bun-report-scenarios-differ', 'bun-exit-disagrees']);
+  assert.deepStrictEqual([...String(REPORTS.rejected.report).matchAll(/<testsuite name="([^"]+)"/g)].map((m) => m[1]).sort(),
+    [...(BETWEEN_IN_REPORT ? [path.join('rejected', 'claimed.test.js')] : []), path.join('rejected', 'other.test.js')]);
+  const out = expect(input('rejected', [claim('rejected', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }),
+    BETWEEN_IN_REPORT ? ['bun-exit-disagrees'] : ['bun-report-scenarios-differ', 'bun-exit-disagrees']);
+  if (BETWEEN_IN_REPORT) assert.ok(out.lines[0].includes(', and its report shows a failure between tests in rejected/claimed.test.js: '), out.lines[0]);
 });
 
 test('a failure in a test file that claims nothing is a failure no pending file explains (D94)', () => {
   expect(input('unclaimedFail', [claim('unclaimedFail', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }), ['bun-exit-disagrees']);
 });
 
-test('a failure between tests in a file that claims nothing: Bun ends with 1, its report shows no failure', () => {
+test('a failure between tests in a file that claims nothing: Bun ends with 1, no test failed, and the line says that a failure came between tests', () => {
   assert.strictEqual(REPORTS.between.status, 1);
-  expect(input('between', [claim('between', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }), ['bun-exit-disagrees']);
+  const out = expect(input('between', [claim('between', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }), ['bun-exit-disagrees']);
+  // Unit 40: from 1.5.0 the report shows it, under Bun's own name "(unhandled error)", which is no test the user could move.
+  assert.ok(out.lines[0].includes(BETWEEN_IN_REPORT ? ', and its report shows a failure between tests in between/other.test.js: ' : ': a failure came between tests, '), out.lines[0]);
+  assert.ok(!out.lines[0].includes('(unhandled error)') && out.lines[0].endsWith('Find that error in Bun\'s output above and fix it.'), out.lines[0]);
 });
 
-// D66: a declared gap's test passes while the gap exists (part A8): a failure
-// between tests in a file that claims nothing, in a run where a claimed
-// scenario failed as its row records, is hidden: Bun's code is explained by
-// that failure, the file of the failure between tests is absent from the
-// report, and the manifest is placed.
-test('the declared gap (A8): a failure between tests beside a scenario that failed as recorded agrees, and the manifest is placed', () => {
+test('two failures between tests in one file are one line', () => {
+  expect(input('betweenTwice', [claim('betweenTwice', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }), ['bun-exit-disagrees']);
+});
+
+test('a failing test, then a failure between tests, in one file: from Bun 1.5.0 a line for each', () => {
+  const out = expect(input('failsThenBetween', [claim('failsThenBetween', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }),
+    BETWEEN_IN_REPORT ? ['bun-exit-disagrees', 'bun-exit-disagrees'] : ['bun-exit-disagrees']);
+  assert.ok(out.lines.some((/** @type {string} */ l) => l.includes('a failure of "a plain test" in failsThenBetween/other.test.js ')), out.lines.join('\n'));
+  // Before 1.5.0 the report holds the test's failure only.
+  if (!BETWEEN_IN_REPORT) return;
+  assert.ok(String(REPORTS.failsThenBetween.report).indexOf('name="a plain test"') < String(REPORTS.failsThenBetween.report).indexOf('name="(unhandled error)"'), 'the failing test comes first in the report');
+  assert.ok(out.lines.some((/** @type {string} */ l) => l.includes('a failure between tests in failsThenBetween/other.test.js: ')), out.lines.join('\n'));
+});
+
+test('a worker that crashed under --parallel is named as Bun names it, not as a failure between tests', { skip: process.platform === 'win32' && 'SIGKILL ends no process of its own there as here: not run' }, () => {
+  assert.match(String(REPORTS.crashed.report), /<testcase name="\(worker crashed\)"(?![^>]* line=)/);
+  const out = expect(input('crashed', [claim('crashed', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }), ['bun-exit-disagrees']);
+  assert.ok(out.lines[0].includes('a failure of "(worker crashed)" in crashed/other.test.js ') && !out.lines[0].includes('between tests in'), out.lines[0]);
+});
+
+test('a failing test that the user named as Bun names a failure between tests is named as the test it is', () => {
+  const out = expect(input('namedLikeBuns', [claim('namedLikeBuns', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'passed' }), ['bun-exit-disagrees']);
+  assert.ok(out.lines[0].includes('shows a failure of "(unhandled error)" in namedLikeBuns/other.test.js '), out.lines[0]);
+});
+
+// A8 until Bun 1.5.0: hidden, and the manifest placed. Bun 1.5.0 reports the failure, so the check sees it.
+test('a failure between tests beside a scenario that failed as recorded: from Bun 1.5.0 it is a failure no pending file explains, and nothing is placed', () => {
   assert.strictEqual(REPORTS.betweenAndFailing.status, 1);
-  expect(input('betweenAndFailing', [claim('betweenAndFailing', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'failed' }), AG);
+  expect(input('betweenAndFailing', [claim('betweenAndFailing', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'failed' }),
+    BETWEEN_IN_REPORT ? ['bun-exit-disagrees'] : AG);
+});
+
+// D66: a declared gap's test passes while the gap exists (part A8): a failure between tests in a file that claims
+// nothing, in a run where a claimed scenario failed as its row records, is hidden: Bun's code is explained by that
+// failure, and the report holds no failure for the other. Unit 40: that is so on every Bun only of a test file that does
+// not parse (or imports one): Bun 1.5.0 lists it with no test, as it lists a file that registers none.
+test('the declared gap (A8): a failure between tests beside a scenario that failed as recorded agrees, and the manifest is placed', () => {
+  assert.strictEqual(REPORTS.unparsedAndFailing.status, 1);
+  expect(input('unparsedAndFailing', [claim('unparsedAndFailing', 'claimed.test.js', 'm.ndjson', [THE_SCENARIO])], { [SCENARIO]: 'failed' }), AG);
 });
 
 test('titles with entities, quotes and a newline are read as the runner wrote them', () => {
@@ -490,6 +556,22 @@ test('zero claims: nothing is judged and nothing placed (part B1, question 14)',
   const given = input('between', [], {});
   const out = check.judge(given);
   assert.deepStrictEqual(out, { lines: [], place: [], withheld: false });
+});
+
+// Unit 40: before 1.5.0 Bun wrote no report where no test file registered a test; from 1.5.0 it writes one with no test.
+test('zero claims, Bun ended with 0 and its report lists no test: bun-report-missing; with a failure code nothing is said', () => {
+  assert.strictEqual(REPORTS.noTest.status, 0);
+  assert.strictEqual(REPORTS.noTest.report !== null, BETWEEN_IN_REPORT);
+  const out = expect(input('noTest', [], {}), ['bun-report-missing']);
+  if (BETWEEN_IN_REPORT) assert.match(out.lines[0], /error\[bun-report-missing\]: the report of this run lists no test: no test file of the run registered one\./);
+  assert.deepStrictEqual(check.judge(input('noTest', [], {}, { code: 1 })).lines, []);
+});
+
+// As before unit 40 (the hand-over, number 2 of its choices): with no claim, what the check cannot read it does not judge.
+test('zero claims, Bun ended with 0 and its report cannot be read: nothing is said', () => {
+  const given = input('pass', [], {}, { code: 0 });
+  given.report = { ...given.report, text: '<testsuites>' };
+  assert.deepStrictEqual(check.judge(given).lines, []);
 });
 
 test('several refusals at once are all printed, sorted', () => {
