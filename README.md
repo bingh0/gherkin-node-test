@@ -11,6 +11,12 @@ to vendor outright. The same file doubles as a **feature-file linter** for
 projects whose runner is something else — see
 [the linter role](#the-linter-role--under-someone-elses-runner).
 
+> **0.13.0-rc.1 is in test.** A release candidate of the next version is
+> published. It is installed only by name:
+> `npm install --save-dev gherkin-node-test@0.13.0-rc.1`. This page describes
+> 0.12.1, the last stable release. What is new, and what an upgrade changes:
+> [the release notes](https://github.com/bingh0/gherkin-node-test/blob/v0.13.0-rc.1/docs/release-notes-0.13.0.md).
+
 ```sh
 npm i -D gherkin-node-test    # or just copy index.js into your repo
 ```
