@@ -1,4 +1,5 @@
-// The implementation lane: strict checkJs over index.js itself. The sibling
+// The implementation lane: strict checkJs over index.js itself, and over
+// bun-check.js, the command gnt-bun-test (unit 11). The sibling
 // tsconfig.json checks the hand-written index.d.ts against a consumer; nothing
 // there ever puts index.js in a program, so JSDoc that doesn't typecheck ships
 // silently — found by the first vendoring consumer who type-checks the .js
@@ -26,5 +27,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "files": ["../../index.js"]
+  "files": ["../../index.js", "../../bun-check.js"]
 }

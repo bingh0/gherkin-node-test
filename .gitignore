@@ -14,3 +14,8 @@ docs/audit-runs.md
 # local thinking notes — not part of the published repo
 docs/notes/
 docs/bdd-v2-plan.md
+
+# A manifest's pending file and its transient file (D132): left only by a run
+# killed while it placed the manifest, or one whose move failed; never committed
+run-manifest.ndjson.pending
+run-manifest.ndjson.pending.*

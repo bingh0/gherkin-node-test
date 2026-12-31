@@ -141,7 +141,8 @@ Feature: An honest run
     When the suite runs with a name filter that matches one scenario title
     Then that scenario passes and the run is green
 
-  Scenario: the verdict does not depend on the runtime
-    Given one suite of feature files and bindings, one runner call per test file
-    When the suite runs under node, bun, Deno, and vitest
+  Scenario: Steps that return or await all their work get one verdict on every runtime
+    Given one suite of feature files and step code whose steps return or await everything they start
+    When the suite runs under Node, Bun, Deno and vitest
     Then every runtime reports the same verdict for every scenario
+    And a reader of the JavaScript runner's README finds each known difference between runtimes listed by name

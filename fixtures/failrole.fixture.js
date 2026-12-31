@@ -5,7 +5,7 @@
 const path = require('node:path');
 const { runFeatures } = require('../index');
 
-runFeatures(path.join(__dirname, '..', 'features', 'failrole'), {
+runFeatures(path.join(__dirname, 'features', 'failrole'), {
   'role': (reg) => {
     reg.define('a start', () => {});
     reg.define('a check that passes', () => {});

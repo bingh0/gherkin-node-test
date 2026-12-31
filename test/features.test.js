@@ -7,8 +7,8 @@
 // stub-registered sub-runs of the very runner executing them.
 //
 // Discovery decision (ruled 2026-08-03): runFeatures discovers FLAT — the
-// fixture corpus under features/<name>/ is invisible to this call, so the
-// contract tier and the corpus share the directory without collision.
+// fixture corpus under fixtures/features/<name>/ is invisible to this call, so
+// the contract tier and the corpus never share a directory.
 //
 // The wip register below is the debt ledger: every entry is a scenario whose
 // contract deliberately LEADS the code (0.9.0 work), listed by source title.
@@ -27,16 +27,6 @@ runFeatures(path.join(__dirname, '..', 'features'), {
   'binding-ratchet': require('./steps/binding-ratchet.steps'),
   'run-manifest': require('./steps/run-manifest.steps'),
 }, {
-  wip: [
-    { feature: 'honest-run', scenarios: [
-      // Enforced by CI running this suite under every runtime; a scenario
-      // cannot spawn all four from inside one of them.
-      'the verdict does not depend on the runtime',
-    ] },
-    { feature: 'run-manifest', scenarios: [
-      // Cross-runtime byte identity — same CI-shaped limit as above.
-      'the bytes do not depend on the runtime',
-    ] },
-  ],
+  wip: [],
   manifest: path.join(__dirname, '..', 'run-manifest.ndjson'),
 });
