@@ -2172,7 +2172,7 @@ nothing removed or reworded — and adds the strict-only `strict-tag` rule. A
 strict-clean file is clean in default mode by construction, and there is no
 relaxed mode: strict promotes, nothing demotes. New rules enter the gate only
 through the four admission tests of
-[`docs/lint-admission.md`](docs/lint-admission.md), which also binds the Rust
+[`docs/lint-admission.md`](https://github.com/bingh0/gherkin-node-test/blob/v0.13.0-rc.1/docs/lint-admission.md), which also binds the Rust
 sibling in lockstep — finding text is kept byte-identical across the two
 implementations (where one outline has two faults, each may name another
 first), held there by a differential parity corpus.
